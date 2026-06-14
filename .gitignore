@@ -3,3 +3,6 @@
 build_log.txt
 *.bin
 *.elf
+
+# Local secrets — Wi-Fi creds etc. Never commit. Use platformio_secrets.ini.example as the template.
+platformio_secrets.ini

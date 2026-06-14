@@ -1,10 +1,8 @@
 # OGLE Bring-Up — Operator Guide
 
-Step-by-step to take OGLE from BUILT (REPO-ONLY) to a live, sustained face-tracking IRIS. Follow the
-phases **in order** — do not deploy the Pi4 half before the node is flashed and bench-verified.
+Step-by-step to take OGLE from BUILT (REPO-ONLY) to a live, sustained face-tracking IRIS. Follow the phases **in order** — do not deploy the Pi4 half before the node is flashed and bench-verified.
 
-Cross-refs: [OGLE_ARCH.md](../OGLE_ARCH.md) (architecture/contract), IRIS repo `ROADMAP.md` § RD-033 and
-`CHANGELOG.md` S136 (the Pi4 half).
+Cross-refs: [OGLE_ARCH.md](../OGLE_ARCH.md) (architecture/contract), IRIS repo `ROADMAP.md` § RD-033 and `CHANGELOG.md` S136 (the Pi4 half).
 
 ---
 
@@ -47,9 +45,7 @@ Expect:
 - `# OGLE camera OK`
 - then a continuous stream of `OGLE,...` lines.
 
-**If you see `# camera.begin failed: ...` repeating:** the camera did not initialize. On a V1.0 board the
-AXP313A power-up is the first suspect (reseat the camera ribbon; confirm the board revision). See
-Troubleshooting below.
+**If you see `# camera.begin failed: ...` repeating:** the camera did not initialize. On a V1.0 board the AXP313A power-up is the first suspect (reseat the camera ribbon; confirm the board revision). See Troubleshooting below.
 
 ### 1.4 Phase 1 acceptance
 
@@ -65,11 +61,9 @@ Sit in front of the node and confirm:
 The headless detection cone is ~±22° / 30–45 cm out of the box (#9671). Under your actual room lighting:
 - Note the **max distance** at which `present` stays 1 reliably.
 - Note the **off-axis angle** at which detection drops.
-- Note the **fps** (count `OGLE,1,...` lines/second). If too low, consider `detection.fast()` in
-  `src/main.cpp` (loses `facing`).
+- Note the **fps** (count `OGLE,1,...` lines/second). If too low, consider `detection.fast()` in `src/main.cpp` (loses `facing`).
 
-Record these in `SNAPSHOT_LATEST.md`. IRIS engages frontally at desk distance, so a narrow cone is usually
-fine — but confirm it covers where people actually stand in front of IRIS.
+Record these in `SNAPSHOT_LATEST.md`. IRIS engages frontally at desk distance, so a narrow cone is usually fine — but confirm it covers where people actually stand in front of IRIS.
 
 ---
 
@@ -77,8 +71,7 @@ fine — but confirm it covers where people actually stand in front of IRIS.
 
 ### 2.1 Flash T41 S136 (IRIS firmware)
 
-In the IRIS repo, the firmware is already built (S136, adds `GAZE:x,y` / `GAZE:LOST`). Flash via the Pi4
-bootloader-reset path:
+In the IRIS repo, the firmware is already built (S136, adds `GAZE:x,y` / `GAZE:LOST`). Flash via the Pi4 bootloader-reset path:
 
 ```powershell
 cd C:\Users\SuperMaster\Documents\PlatformIO\IRIS-Robot-Face
@@ -97,8 +90,7 @@ udevadm info -a -n /dev/ttyACMx | grep '{serial}' | head -1
 
 ### 2.3 Fill the udev rule and install it
 
-In `IRIS-Robot-Face/pi4/scripts/99-iris-teensy.rules`, replace `OGLE_SERIAL_TBD` on the `ttyIRIS_OGLE`
-line with the captured serial. Then on the Pi4:
+In `IRIS-Robot-Face/pi4/scripts/99-iris-teensy.rules`, replace `OGLE_SERIAL_TBD` on the `ttyIRIS_OGLE` line with the captured serial. Then on the Pi4:
 
 ```bash
 sudo cp 99-iris-teensy.rules /etc/udev/rules.d/
@@ -114,11 +106,9 @@ md5sum /etc/udev/rules.d/99-iris-teensy.rules /media/root-ro/etc/udev/rules.d/99
 
 ### 2.4 Deploy the Pi4 daemon + the RD-031 gate edits
 
-Deploy these IRIS-repo files to the live Pi4 (overlayfs dual-write + md5 verify each — see IRIS
-`CLAUDE.md` / `/deploy`):
+Deploy these IRIS-repo files to the live Pi4 (overlayfs dual-write + md5 verify each — see IRIS `CLAUDE.md` / `/deploy`):
 - `pi4/hardware/ogle_bridge.py`  → the daemon
-- `pi4/scripts/ogle-bridge.service` → install to systemd, adjust `WorkingDirectory`/`ExecStart` to the live
-  pi4 tree layout, `systemctl daemon-reload && systemctl enable --now ogle-bridge`
+- `pi4/scripts/ogle-bridge.service` → install to systemd, adjust `WorkingDirectory`/`ExecStart` to the live pi4 tree layout, `systemctl daemon-reload && systemctl enable --now ogle-bridge`
 - `pi4/hardware/teensy_bridge.py` (GAZE added to the log gate) — only the routine-TX-prefix line changed
 - `pi4/assistant.py` (CMD listener skips the GAZE print) — restart `assistant.service` after
 
@@ -137,14 +127,11 @@ Set as `Environment=` lines in `ogle-bridge.service` (or export + run by hand fi
 | `OGLE_DEADBAND` | 0.03 | micro-jitter at rest (raise) |
 | `IRIS_OGLE_DEBUG` | off | set 1 to log every GAZE send while tuning, then turn **off** |
 
-Watch the daemon: `journalctl -u ogle-bridge -f`. With `IRIS_OGLE_DEBUG=1` you'll see the mapped
-`GAZE x,y (raw cx,cy conf=…)` per send. Turn it back off when done (RD-031).
+Watch the daemon: `journalctl -u ogle-bridge -f`. With `IRIS_OGLE_DEBUG=1` you'll see the mapped `GAZE x,y (raw cx,cy conf=…)` per send. Turn it back off when done (RD-031).
 
 ### 2.6 Phase 2 acceptance (the gate)
 
-Sit in front of IRIS: the eyes **acquire** your face and **sustain** tracking as you move within the cone,
-and **resume wander** within ~1 s after you leave. Tracking holds across a full conversation. This — not a
-green standalone stream — is what "done" means.
+Sit in front of IRIS: the eyes **acquire** your face and **sustain** tracking as you move within the cone, and **resume wander** within ~1 s after you leave. Tracking holds across a full conversation. This — not a green standalone stream — is what "done" means.
 
 ---
 

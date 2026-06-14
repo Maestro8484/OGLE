@@ -1,7 +1,6 @@
 # OGLE Snapshot
 
-Current verified state of the OGLE node. Read this at session start. Completed history is in
-[CHANGELOG.md](CHANGELOG.md); architecture is in [OGLE_ARCH.md](OGLE_ARCH.md).
+Current verified state of the OGLE node. Read this at session start. Completed history is in [CHANGELOG.md](CHANGELOG.md); architecture is in [OGLE_ARCH.md](OGLE_ARCH.md).
 
 **Session:** S136 (IRIS session tag) | **Date:** 2026-06-14 | **Branch:** `main`
 
@@ -22,10 +21,7 @@ Nothing here is FLASHED or VERIFIED. The whole stack is REPO-ONLY pending operat
 
 ## What's verified
 
-- The firmware **compiles and links** against the real EloquentEsp32cam + DFRobot_AXP313A libraries on
-  `espressif32@6.5.0`. All detection API member names (`detection.faces[i]`, `face.leftEye.x`,
-  `hasKeypoints()`, `face.width/height/score`) and the custom `camera.pinout.pins.*` struct were confirmed
-  against library source and compile clean.
+- The firmware **compiles and links** against the real EloquentEsp32cam + DFRobot_AXP313A libraries on `espressif32@6.5.0`. All detection API member names (`detection.faces[i]`, `face.leftEye.x`, `hasKeypoints()`, `face.width/height/score`) and the custom `camera.pinout.pins.*` struct were confirmed against library source and compile clean.
 - The DFR0975 camera pinout and AXP313A enable sequence are taken from the DFRobot DFR0975 wiki.
 
 ## What's NOT yet verified (bench/bring-up TODO)
@@ -40,9 +36,7 @@ Nothing here is FLASHED or VERIFIED. The whole stack is REPO-ONLY pending operat
 
 ## Next action
 
-Operator bring-up, in strict order — see [docs/BRINGUP.md](docs/BRINGUP.md). Do **not** deploy the Pi4
-half before this node is flashed and bench-verified (no flashed node ⇒ no USB serial for udev, nothing to
-test against).
+Operator bring-up, in strict order — see [docs/BRINGUP.md](docs/BRINGUP.md). Do **not** deploy the Pi4 half before this node is flashed and bench-verified (no flashed node ⇒ no USB serial for udev, nothing to test against).
 
 1. Flash this node (BOOT+RST dance), watch the packet stream @ 921600 (Phase 1 acceptance).
 2. Flash IRIS **T41 S136** via the Pi4 path.

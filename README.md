@@ -1,12 +1,8 @@
 # OGLE
 
-Standalone ESP32-S3 face-tracking vision node. A surgery-free drop-in replacement
-for IRIS's dead Teensy-4.1 Person Sensor (RD-033). OGLE detects the nearest face
-on-device and streams a frozen ASCII packet over USB-CDC; a Pi4 daemon
-(`hardware/ogle_bridge.py` in the IRIS repo) turns that into eye-gaze commands.
+Standalone ESP32-S3 face-tracking vision node. A surgery-free drop-in replacement for IRIS's dead Teensy-4.1 Person Sensor (RD-033). OGLE detects the nearest face on-device and streams a frozen ASCII packet over USB-CDC; a Pi4 daemon (`hardware/ogle_bridge.py` in the IRIS repo) turns that into eye-gaze commands.
 
-**This repo is independent of the IRIS repo.** No IRIS deploy gates, no overlayfs
-rules. Phase 1 here is REPO-ONLY; you flash the board over USB.
+**This repo is independent of the IRIS repo.** No IRIS deploy gates, no overlayfs rules. Phase 1 here is REPO-ONLY; you flash the board over USB.
 
 ## Documentation
 
@@ -41,8 +37,7 @@ OGLE,present,x,y,size,conf,facing,count\n
 | facing  | 0/1 yaw gate from the 5 landmarks (accurate detection only)   |
 | count   | number of faces detected this frame                          |
 
-No face: `OGLE,0,0,0,0,0,0,0`. Lines starting with `#` are human diagnostics and
-are ignored by the daemon.
+No face: `OGLE,0,0,0,0,0,0,0`. Lines starting with `#` are human diagnostics and are ignored by the daemon.
 
 > The brief's illustrative `OGLE,1,318,242,...` predates the 240×240 lock-in; real
 > x,y are 0..239. The Pi4 daemon normalizes against 239.
@@ -53,10 +48,7 @@ are ignored by the daemon.
 pio run -e firebeetle2_esp32s3
 ```
 
-Pinned to `espressif32@6.5.0` (arduino-esp32 2.0.14) because that core still
-bundles the esp-dl human-face-detect model EloquentEsp32cam links against.
-**Do not bump the platform** without re-verifying face detection still builds —
-arduino-esp32 3.x removed the bundled models.
+Pinned to `espressif32@6.5.0` (arduino-esp32 2.0.14) because that core still bundles the esp-dl human-face-detect model EloquentEsp32cam links against. **Do not bump the platform** without re-verifying face detection still builds — arduino-esp32 3.x removed the bundled models.
 
 ## Flash (BOOT + RST dance — per DFR0975 wiki)
 
@@ -76,23 +68,14 @@ Sit in front of OGLE, open a serial terminal on SuperMaster at **921600**:
 pio device monitor -e firebeetle2_esp32s3
 ```
 
-Expect `# OGLE camera OK`, then a stream of `OGLE,1,...` lines whose `x` tracks
-left/right and `y` up/down as you move, `size` grows as you lean in, `conf` is
-plausibly high (~70-95), and `facing` flips to 0 when you turn your head away.
-`OGLE,0,...` when you leave frame.
+Expect `# OGLE camera OK`, then a stream of `OGLE,1,...` lines whose `x` tracks left/right and `y` up/down as you move, `size` grows as you lean in, `conf` is plausibly high (~70-95), and `facing` flips to 0 when you turn your head away. `OGLE,0,...` when you leave frame.
 
 ## Known bench risks (measure BEFORE Phase 2)
 
-- **Detection envelope** on this headless board is ~±22° / 30–45 cm out of the box
-  (#9671). Measure the real usable cone + steady fps under room lighting. IRIS
-  engages frontally at desk distance, so this should land soft — but verify.
-- **is_facing** is a landmark heuristic; tune `OGLE_FACING_THRESH` (platformio.ini)
-  at the bench.
-- **USB rail:** continuous S3+OV2640 inference draws ~200–500 mA on the Pi4 USB
-  rail; confirm PSU headroom before leaving it plugged into IRIS.
+- **Detection envelope** on this headless board is ~±22° / 30–45 cm out of the box (#9671). Measure the real usable cone + steady fps under room lighting. IRIS engages frontally at desk distance, so this should land soft — but verify.
+- **is_facing** is a landmark heuristic; tune `OGLE_FACING_THRESH` (platformio.ini) at the bench.
+- **USB rail:** continuous S3+OV2640 inference draws ~200–500 mA on the Pi4 USB rail; confirm PSU headroom before leaving it plugged into IRIS.
 
 ## AXP313A power note
 
-DFR0975 **V1.0** gates camera power through an AXP313A (enabled here, bounded so a
-**V1.1+** board — which powers the camera directly — proceeds instead of hanging).
-If `camera.begin` fails on a V1.0 board, the AXP power-up is the first suspect.
+DFR0975 **V1.0** gates camera power through an AXP313A (enabled here, bounded so a **V1.1+** board — which powers the camera directly — proceeds instead of hanging). If `camera.begin` fails on a V1.0 board, the AXP power-up is the first suspect.
