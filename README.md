@@ -8,6 +8,16 @@ on-device and streams a frozen ASCII packet over USB-CDC; a Pi4 daemon
 **This repo is independent of the IRIS repo.** No IRIS deploy gates, no overlayfs
 rules. Phase 1 here is REPO-ONLY; you flash the board over USB.
 
+## Documentation
+
+| Doc | What's in it |
+|-----|--------------|
+| [CLAUDE.md](CLAUDE.md) | AI-agent operating rules: session start, status terms, hard rules, frozen interfaces |
+| [OGLE_ARCH.md](OGLE_ARCH.md) | Architecture: pinout, AXP313A, firmware pipeline, the frozen contract, `is_facing` math, build config, the full IRIS integration boundary |
+| [SNAPSHOT_LATEST.md](SNAPSHOT_LATEST.md) | Current verified state + what's still unverified |
+| [CHANGELOG.md](CHANGELOG.md) | Completed history |
+| [docs/BRINGUP.md](docs/BRINGUP.md) | Operator step-by-step: flash → bench-verify → deploy the Pi4 half → tune → accept |
+
 ## Hardware
 
 - **Board:** DFRobot FireBeetle 2 ESP32-S3, SKU **DFR0975** (N16R8: 16MB flash, 8MB OPI PSRAM)
