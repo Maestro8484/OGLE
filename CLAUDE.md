@@ -1,8 +1,8 @@
-# OGLE-Node — Claude Code Rules
+# OGLE — Claude Code Rules
 
 ## Mission Context
 
-OGLE-Node is the firmware for **OGLE**, a standalone ESP32-S3 + OV2640 vision node that detects the
+This repo holds the firmware for **OGLE**, a standalone ESP32-S3 + OV2640 camera that detects the
 nearest human face on-device and streams a fixed ASCII packet over USB-CDC. It exists to give the IRIS
 robot face-tracking back after the Teensy 4.1 Person Sensor died (IRIS issue **RD-033**), **without any
 wiring into the IRIS Teensy enclosure**. OGLE talks to a Pi4 daemon; the Pi4 forwards gaze to the eyes.
@@ -19,7 +19,7 @@ the **separate IRIS repo** — see [OGLE_ARCH.md](OGLE_ARCH.md) § Integration B
 
 Canonical source of truth (local repo on SuperMaster desktop):
 
-`C:\Users\SuperMaster\Documents\PlatformIO\OGLE-Node`
+`C:\Users\SuperMaster\Documents\PlatformIO\OGLE`
 
 This repo is **independent of the IRIS repo**. IRIS deploy gates, the Pi4 read-only overlayfs, and the
 IRIS `/media/root-ro` persistence rule **do NOT apply here** — OGLE firmware is flashed to the ESP32-S3

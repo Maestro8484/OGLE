@@ -21,7 +21,7 @@ Cross-refs: [OGLE_ARCH.md](../OGLE_ARCH.md) (architecture/contract), IRIS repo `
 ### 1.1 Build (already done at S136, rebuild if changed)
 
 ```powershell
-cd C:\Users\SuperMaster\Documents\PlatformIO\OGLE-Node
+cd C:\Users\SuperMaster\Documents\PlatformIO\OGLE
 pio run -e firebeetle2_esp32s3
 ```
 

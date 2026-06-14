@@ -268,7 +268,7 @@ image-left must pull the eyes the correct way).
 ## 11. Repo file map
 
 ```
-OGLE-Node/
+OGLE/
 ├── platformio.ini          build env, platform/lib pins, build flags
 ├── src/main.cpp            the entire node firmware
 ├── README.md               quickstart: contract, build, flash, Phase-1 acceptance

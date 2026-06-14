@@ -1,4 +1,4 @@
-# OGLE-Node
+# OGLE
 
 Standalone ESP32-S3 face-tracking vision node. A surgery-free drop-in replacement
 for IRIS's dead Teensy-4.1 Person Sensor (RD-033). OGLE detects the nearest face
