@@ -41,3 +41,55 @@ Hardening pass to make OGLE a permanent, swap-in replacement for the dead T4.1 P
 - All docs unwrapped to one-paragraph-per-line; `OGLE_ARCH.md` gained § 10 (management plane).
 
 **Rollback:** `git checkout <commit>~1 -- src/main.cpp platformio.ini` and reflash the prior firmware (USB or OTA).
+
+---
+
+## 2026-06-14 — HTTP status/management endpoints + live runtime tuning (fw `O2`)
+
+**Status:** BUILT, REPO-ONLY. `pio run` SUCCESS (Flash 47.2% → **48.1%**, RAM 20.5% — +0.9% flash for the sync `WebServer` + `Preferences`). Not flashed yet; endpoints are unreachable until the node is on WiFi.
+
+Adds a small management-plane HTTP server (sync `WebServer` on `:80`, `server.handleClient()` pumped once per `loop()` alongside `ArduinoOTA.handle()`) so the Pi4 WebUI can show OGLE status and retune detection without a reflash. The frozen USB-CDC gaze contract is untouched, and nothing here is logged per-frame (RD-031) — `/health` is computed on request from telemetry mirrored off the last emitted packet.
+
+- **`GET /health`** → JSON `{fw, uptime_ms, fps, rssi, ip, heap, cfg{conf,facing_thresh,mode}, face{present,x,y,size,conf,facing,count,age_ms}}`. `face.*` mirrors the last emitted `OGLE,` packet; `age_ms` = ms since the last `present=1` frame (a GAZE-liveness proxy). `fps` is an EMA of the processed-frame cadence. All behind `#if OGLE_WIFI`.
+- **Runtime tuning (live, persisted to NVS):** `GET /config` returns `{conf, facing_thresh, mode}`; `POST /config?conf=&facing=&mode=accurate|fast` validates, applies to the live detector (`detection.confidence()` / `accurate()`/`fast()`), and persists via `Preferences` (namespace `ogle`). `OGLE_FACING_THRESH` is now a runtime default, not a compile-time constant — **kills the bench TODO "tune facing thresh by reflashing."** Mode flip reallocates the model, so it only fires on an explicit change.
+- **`POST /reboot`** → restarts the node (always OTA-recoverable). `onNotFound` returns JSON 404.
+- `OGLE_FW_VERSION` bumped `O1` → **`O2`**; boot banner now also prints `# HTTP up :80 (/health /config /reboot)`.
+
+Consumed by the IRIS WebUI "OGLE Vision" card via a Pi4 `/api/ogle` proxy (IRIS repo, same date). VERIFY gate unchanged: nothing is reachable/verified until the operator flashes the node and it associates to WiFi.
+
+**Rollback:** `git checkout <commit>~1 -- src/main.cpp` (reverts to `O1`, no HTTP server) and reflash (USB or OTA).
+
+---
+
+## 2026-06-14 — USB-serial diagnostics + camera-fault resilience (fw `O3` → `O4`)
+
+**Status:** BUILT, REPO-ONLY. `pio run` SUCCESS (Flash 48.2%, RAM 20.5%). Not flashed; the node is currently running an earlier build (see SNAPSHOT bring-up note).
+
+Triggered by an operator bring-up where the node "couldn't be found on the network." Pi4-side probing proved the node **is** on WiFi at `192.168.1.202` (ping 0% loss, MAC `dc:b4:d9:2b:b7:a8` = Espressif OUI) with **port 80 open but `/health` timing out** — the signature of firmware stuck in `setup()`'s `camera.begin()` retry loop (which pumped only `ArduinoOTA.handle()`, never `server.handleClient()`), so `loop()` never ran. "Can't find it" was mDNS (`ogle-iris.local`) not resolving; the static IP was always reachable.
+
+- **`O3` — USB-serial diagnostics** (for "is it on WiFi? is it seeing faces?" at the bench, all `#`-prefixed/daemon-safe, gated by `OGLE_DIAG`, cadence `OGLE_DIAG_MS`=3000):
+  - `WiFi.onEvent()` logs associate / **GOT IP** / **DISCONNECTED with reason code** (15=wrong password, 201=AP not found/out of range, …) — catches post-boot auto-reconnects too.
+  - Boot line now prints SSID + **MAC** + target IP; the 6 s-timeout message prints the raw `WiFi.status()`.
+  - 3 s **heartbeat**: `# hb t=.. wifi=UP ip=.. rssi=.. fps=.. face=.. conf=.. cnt=.. heap=..`, emitted from the top of `loop()` so it reports even when capture/detection is failing.
+- **`O4` — camera-fault resilience:**
+  - The `camera.begin()` retry loop now also pumps `server.handleClient()` (not just OTA) with a short 50 ms delay, so **`GET /health` keeps answering during a camera fault** (`camera_ok:0`) instead of hanging — the node shows up "online, camera FAULT" in the WebUI instead of looking dead. Failure print throttled to ~once/2 s.
+  - New `g_cameraOk` flag (set true after `camera.begin()` succeeds), surfaced as **`"camera_ok"`** in `/health`.
+
+**Rollback:** `git checkout <commit>~1 -- src/main.cpp` and reflash. The currently-flashed build is unaffected until the operator OTA/USB-flashes `O4`.
+
+---
+
+## 2026-06-14 — Camera error string in `/health` (fw `O5`)
+
+**Status:** BUILT, REPO-ONLY. `pio run` SUCCESS (Flash 48.2%, RAM 20.5%). Not flashed.
+
+Small remote-diagnosis hardening: surface the exact `camera.begin()` failure reason in `/health` so it can be read over the network without USB serial open.
+
+- `g_camErr` (declared as a global `String` in O4 but not wired) is now captured in the `camera.begin()` retry loop: `g_camErr = camera.exception.toString()` before each serial print (throttled ~once/2 s).
+- `/health` JSON gains `"cam_err":"<string>"` immediately after `"camera_ok"`, e.g. `"cam_err":"[camera] Failed to init sensor"`. Empty string when camera is OK.
+- `/health` buffer bumped 512 → 640 bytes to accommodate the error string.
+- `OGLE_FW_VERSION` bumped `O4` → **`O5`**.
+
+**Rollback:** `git checkout <commit>~1 -- src/main.cpp` and reflash (USB COM16 or OTA at 192.168.1.202). ArduinoOTA is running during the camera-fault loop so OTA flash is viable even with a stuck camera.
+
+**VERIFIED (same session):** Operator flashed O5 (USB, COM16). Serial confirms detection live — values change on face presented. `/health` returns `{"fw":"O5","fps":10.4,"rssi":-34,"camera_ok":1,"cam_err":"", ...}`. `camera_ok:1`, Phase 1 **PASSED**.

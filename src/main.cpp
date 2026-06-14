@@ -31,7 +31,19 @@
 // Firmware version — bump before every flash; printed on boot as "# OGLE boot fw=..".
 // Lets the operator confirm what the board is actually running (USB monitor or OTA log).
 #ifndef OGLE_FW_VERSION
-#define OGLE_FW_VERSION "O1"
+#define OGLE_FW_VERSION "O5"
+#endif
+
+// USB-serial diagnostics: WiFi connect/disconnect events + a periodic heartbeat that
+// confirms WiFi state, fps, and the latest face over the CDC monitor — for bench
+// debugging ("is it on the network? is it seeing faces?"). All lines are '#'-prefixed
+// so the Pi4 daemon still ignores them; this is NOT per-frame logging (RD-031). Set
+// -DOGLE_DIAG=0 to silence, or change the cadence with -DOGLE_DIAG_MS=.
+#ifndef OGLE_DIAG
+#define OGLE_DIAG 1
+#endif
+#ifndef OGLE_DIAG_MS
+#define OGLE_DIAG_MS 3000
 #endif
 
 #if OGLE_USE_AXP313A
@@ -50,6 +62,54 @@ using eloq::face::detection;
 #define OGLE_FACING_THRESH 0.38f
 #endif
 
+// ── Runtime-tunable detection config (live, no reflash; persisted in NVS) ─────────
+// Defaults come from the compile-time knobs; the WebUI POST /config endpoint
+// overrides them at runtime and Preferences (NVS) persists across reboots. This
+// kills the bench TODO "tune OGLE_FACING_THRESH" — retune live instead of reflashing.
+// The gaze DATA path is unchanged: these only steer detection, never the contract.
+#include <Preferences.h>
+static Preferences prefs;
+
+static float g_conf         = 0.5f;                 // detection confidence 0..1
+static float g_facingThresh = OGLE_FACING_THRESH;   // yaw gate for is_facing
+static bool  g_accurate     = true;                 // true=accurate(landmarks), false=fast
+
+// ── Live telemetry — snapshot of the most recent frame, read by GET /health ───────
+// Written only in loop(); read by the HTTP handler in the SAME task (handleClient is
+// pumped from loop()), so no locking is needed. NOT logged anywhere (RD-031: no new
+// per-frame disk writers) — this is computed-on-request status, like IRIS /api/sysstat.
+static bool     g_present     = false;
+static int      g_fx = 0, g_fy = 0, g_fconf = 0, g_ffacing = 0, g_fcount = 0;
+static long     g_fsize       = 0;
+static uint32_t g_lastFaceMs  = 0;   // millis() at the last present=1 frame (face-age base)
+static uint32_t g_lastFrameMs = 0;   // millis() at the last processed frame (fps base)
+static float    g_fps         = 0;   // EMA of processed frames/sec
+static bool     g_cameraOk    = false;  // set true once camera.begin() succeeds; surfaced in /health
+static String   g_camErr      = "";     // last camera.begin() exception string — readable over /health (remote debug)
+
+static void loadConfig() {
+  prefs.begin("ogle", true);   // read-only
+  g_conf         = prefs.getFloat("conf",   g_conf);
+  g_facingThresh = prefs.getFloat("facing", g_facingThresh);
+  g_accurate     = prefs.getBool ("accurate", g_accurate);
+  prefs.end();
+}
+
+static void saveConfig() {
+  prefs.begin("ogle", false);  // read-write
+  prefs.putFloat("conf",   g_conf);
+  prefs.putFloat("facing", g_facingThresh);
+  prefs.putBool ("accurate", g_accurate);
+  prefs.end();
+}
+
+// Push the current config into the live detector. Mode switch reallocates the model,
+// so only flip it on an explicit operator change (see handleConfigPost()).
+static void applyConfig() {
+  if (g_accurate) detection.accurate(); else detection.fast();
+  detection.confidence(g_conf);
+}
+
 // ── WiFi + OTA (management plane only — the gaze DATA path stays USB-CDC) ──────
 // WiFi exists so the node is OTA-flashable in place (no BOOT+RST USB dance) and
 // has a stable address/identity on the IRIS LAN. It is NOT on the gaze data path:
@@ -59,10 +119,75 @@ using eloq::face::detection;
 #include <WiFi.h>
 #include <ESPmDNS.h>
 #include <ArduinoOTA.h>
+#include <WebServer.h>
 
 #ifndef OGLE_HOSTNAME
 #define OGLE_HOSTNAME "ogle-iris"
 #endif
+
+// Sync HTTP status/management server. handleClient() is pumped once per loop();
+// detection is ~80 ms/frame so the endpoint answers between frames — fine for a
+// status poll. This is the management plane only — the gaze stream stays USB-CDC.
+static WebServer server(80);
+
+static void httpJson(int code, const String& body) {
+  server.sendHeader("Access-Control-Allow-Origin", "*");  // Pi4 proxy / dev convenience
+  server.send(code, "application/json", body);
+}
+
+// GET /health — computed-on-request status snapshot (never logged, RD-031).
+static void handleHealth() {
+  uint32_t now = millis();
+  char buf[640];
+  snprintf(buf, sizeof(buf),
+    "{\"fw\":\"%s\",\"uptime_ms\":%lu,\"fps\":%.1f,\"rssi\":%d,\"ip\":\"%s\","
+    "\"heap\":%u,\"camera_ok\":%d,\"cam_err\":\"%s\","
+    "\"cfg\":{\"conf\":%.2f,\"facing_thresh\":%.2f,\"mode\":\"%s\"},"
+    "\"face\":{\"present\":%d,\"x\":%d,\"y\":%d,\"size\":%ld,\"conf\":%d,"
+    "\"facing\":%d,\"count\":%d,\"age_ms\":%lu}}",
+    OGLE_FW_VERSION, (unsigned long)now, g_fps, (int)WiFi.RSSI(),
+    WiFi.localIP().toString().c_str(), (unsigned)ESP.getFreeHeap(),
+    g_cameraOk ? 1 : 0, g_camErr.c_str(),
+    g_conf, g_facingThresh, g_accurate ? "accurate" : "fast",
+    g_present ? 1 : 0, g_fx, g_fy, g_fsize, g_fconf, g_ffacing, g_fcount,
+    (unsigned long)(now - g_lastFaceMs));
+  httpJson(200, buf);
+}
+
+// GET /config — current runtime tuning values (for the WebUI sliders).
+static void handleConfigGet() {
+  char buf[160];
+  snprintf(buf, sizeof(buf),
+    "{\"conf\":%.2f,\"facing_thresh\":%.2f,\"mode\":\"%s\"}",
+    g_conf, g_facingThresh, g_accurate ? "accurate" : "fast");
+  httpJson(200, buf);
+}
+
+// POST /config?conf=..&facing=..&mode=accurate|fast — apply + persist tuning.
+static void handleConfigPost() {
+  bool changed = false;
+  if (server.hasArg("conf")) {
+    float v = server.arg("conf").toFloat();
+    if (v >= 0.1f && v <= 1.0f) { g_conf = v; changed = true; }
+  }
+  if (server.hasArg("facing")) {
+    float v = server.arg("facing").toFloat();
+    if (v >= 0.0f && v <= 2.0f) { g_facingThresh = v; changed = true; }
+  }
+  if (server.hasArg("mode")) {
+    bool acc = (server.arg("mode") == "accurate");
+    if (acc != g_accurate) { g_accurate = acc; changed = true; }
+  }
+  if (changed) { applyConfig(); saveConfig(); Serial.println("# config updated via HTTP"); }
+  handleConfigGet();
+}
+
+// POST /reboot — remote restart (OTA-recoverable either way).
+static void handleReboot() {
+  httpJson(200, "{\"ok\":1,\"msg\":\"rebooting\"}");
+  delay(200);
+  ESP.restart();
+}
 
 static void setupNetwork() {
   WiFi.persistent(false);
@@ -77,6 +202,30 @@ static void setupNetwork() {
   }
 #endif
   WiFi.setAutoReconnect(true);
+
+  // Event hooks so connect/disconnect (incl. post-boot auto-reconnects) always show
+  // on the USB monitor. The DISCONNECTED reason code is the key bring-up clue:
+  // 15=4WAY_HANDSHAKE_TIMEOUT (wrong password), 201=NO_AP_FOUND (wrong SSID / out of
+  // range), 2=AUTH_EXPIRE, 8=ASSOC_LEAVE. Registered BEFORE begin() to catch the first try.
+  WiFi.onEvent([](WiFiEvent_t e, WiFiEventInfo_t info) {
+    switch (e) {
+      case ARDUINO_EVENT_WIFI_STA_CONNECTED:
+        Serial.println("# wifi: associated to AP"); break;
+      case ARDUINO_EVENT_WIFI_STA_GOT_IP:
+        Serial.print("# wifi: GOT IP "); Serial.print(WiFi.localIP());
+        Serial.print(" rssi="); Serial.print(WiFi.RSSI());
+        Serial.print("dBm host="); Serial.print(OGLE_HOSTNAME);
+        Serial.println(".local"); break;
+      case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
+        Serial.printf("# wifi: DISCONNECTED reason=%u (will auto-reconnect)\n",
+                      info.wifi_sta_disconnected.reason); break;
+      default: break;
+    }
+  });
+
+  Serial.print("# wifi: connecting ssid=\""); Serial.print(WIFI_SSID);
+  Serial.print("\" mac="); Serial.print(WiFi.macAddress());
+  Serial.print(" target_ip="); Serial.println(OGLE_STATIC_IP);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   // Bounded wait so a down AP can't stall the gaze stream — proceed regardless.
   uint32_t t0 = millis();
@@ -85,7 +234,8 @@ static void setupNetwork() {
     Serial.print("# WiFi up ip="); Serial.print(WiFi.localIP());
     Serial.print(" host="); Serial.println(OGLE_HOSTNAME);
   } else {
-    Serial.println("# WiFi down -- continuing on USB-CDC, will auto-reconnect");
+    Serial.printf("# WiFi NOT up after 6s (status=%d) -- continuing on USB-CDC, "
+                  "will keep retrying; watch for '# wifi: GOT IP'\n", WiFi.status());
   }
   ArduinoOTA.setHostname(OGLE_HOSTNAME);
 #ifdef OGLE_OTA_PASS
@@ -94,6 +244,14 @@ static void setupNetwork() {
   ArduinoOTA.onStart([]() { Serial.println("# OTA start"); });
   ArduinoOTA.onError([](ota_error_t e) { Serial.printf("# OTA error %u\n", e); });
   ArduinoOTA.begin();
+
+  server.on("/health", HTTP_GET,  handleHealth);
+  server.on("/config", HTTP_GET,  handleConfigGet);
+  server.on("/config", HTTP_POST, handleConfigPost);
+  server.on("/reboot", HTTP_POST, handleReboot);
+  server.onNotFound([]() { httpJson(404, "{\"err\":\"not found\"}"); });
+  server.begin();
+  Serial.println("# HTTP up :80 (/health /config /reboot)");
 }
 #endif  // OGLE_WIFI
 
@@ -166,33 +324,83 @@ void setup() {
   camera.quality.high();
 
   // accurate() ~80ms, exposes the 5 landmarks needed for is_facing.
-  // If the bench frame rate is too tight, swap to detection.fast() (~50ms,
-  // bbox only -> facing falls back to 0).
-  detection.accurate();
-  detection.confidence(0.5f);
+  // If the bench frame rate is too tight, swap to fast mode (~50ms, bbox only ->
+  // facing falls back to 0) live from the WebUI — no reflash. loadConfig() pulls any
+  // persisted overrides from NVS; applyConfig() pushes them into the detector.
+  loadConfig();
+  applyConfig();
 
+  uint32_t lastCamErr = 0;
   while (!camera.begin().isOk()) {
-    Serial.print("# camera.begin failed: ");
-    Serial.println(camera.exception.toString());
+    if (millis() - lastCamErr >= 2000) {   // throttle the spam to ~once/2s
+      lastCamErr = millis();
+      g_camErr = camera.exception.toString();
+      Serial.print("# camera.begin failed: ");
+      Serial.println(g_camErr);
+    }
 #if OGLE_WIFI
-    ArduinoOTA.handle();  // stay OTA-flashable even if the camera never inits
+    // Keep the WHOLE management plane alive during a camera fault, not just OTA:
+    // pump the web server too so GET /health still answers (camera_ok:0) instead of
+    // hanging — otherwise loop() never runs and the node looks dead on the network
+    // even though WiFi is up. This is exactly the "port 80 open but /health times
+    // out" symptom of a stuck camera init.
+    ArduinoOTA.handle();
+    server.handleClient();
 #endif
-    delay(1000);
+    delay(50);   // short — keep handleClient()/OTA responsive between begin() retries
   }
+  g_cameraOk = true;
   Serial.println("# OGLE camera OK");
 }
 
 void loop() {
 #if OGLE_WIFI
   ArduinoOTA.handle();
+  server.handleClient();
 #endif
+
+#if OGLE_DIAG
+  // Heartbeat: WiFi + camera/face confirmation over USB serial. Runs every loop pass
+  // (so it reports even when the camera/detection is failing), throttled to OGLE_DIAG_MS.
+  static uint32_t lastHb = 0;
+  uint32_t hbNow = millis();
+  if (hbNow - lastHb >= OGLE_DIAG_MS) {
+    lastHb = hbNow;
+#if OGLE_WIFI
+    bool up = (WiFi.status() == WL_CONNECTED);
+    Serial.printf("# hb t=%lus wifi=%s ip=%s rssi=%ddBm fps=%.1f face=%d conf=%d cnt=%d heap=%u\n",
+      (unsigned long)(hbNow / 1000), up ? "UP" : "down",
+      up ? WiFi.localIP().toString().c_str() : "-", up ? (int)WiFi.RSSI() : 0,
+      g_fps, g_present ? 1 : 0, g_fconf, g_fcount, (unsigned)ESP.getFreeHeap());
+#else
+    Serial.printf("# hb t=%lus fps=%.1f face=%d conf=%d cnt=%d heap=%u\n",
+      (unsigned long)(hbNow / 1000), g_fps, g_present ? 1 : 0, g_fconf, g_fcount,
+      (unsigned)ESP.getFreeHeap());
+#endif
+  }
+#endif
+
   if (!camera.capture().isOk() || !detection.run().isOk()) {
+    g_present = false;     // keep last-known x/y so the age climbs; mark not-present
     emitNoFace();
     return;
   }
 
+  // fps = EMA of processed-frame cadence (incl. no-face frames). Telemetry only.
+  uint32_t now = millis();
+  if (g_lastFrameMs) {
+    uint32_t dt = now - g_lastFrameMs;
+    if (dt > 0) {
+      float inst = 1000.0f / (float)dt;
+      g_fps = g_fps > 0 ? (g_fps * 0.8f + inst * 0.2f) : inst;
+    }
+  }
+  g_lastFrameMs = now;
+
   uint8_t n = detection.count();
   if (n == 0 || detection.notFound()) {
+    g_present = false;
+    g_fcount  = 0;
     emitNoFace();
     return;
   }
@@ -224,7 +432,7 @@ void loop() {
     float eyeSep  = fabsf((float)face.rightEye.x - (float)face.leftEye.x);
     if (eyeSep > 1.0f) {
       float yaw = fabsf((float)face.nose.x - eyeMidX) / eyeSep;
-      facing = (yaw < OGLE_FACING_THRESH) ? 1 : 0;
+      facing = (yaw < g_facingThresh) ? 1 : 0;
     }
   }
 
@@ -235,4 +443,14 @@ void loop() {
   if (cy > 239) cy = 239;
 
   Serial.printf("OGLE,1,%d,%d,%ld,%d,%d,%d\n", cx, cy, size, conf, facing, (int)n);
+
+  // Mirror the just-emitted packet into telemetry for GET /health (no logging).
+  g_present    = true;
+  g_fx         = cx;
+  g_fy         = cy;
+  g_fsize      = size;
+  g_fconf      = conf;
+  g_ffacing    = facing;
+  g_fcount     = (int)n;
+  g_lastFaceMs = now;
 }

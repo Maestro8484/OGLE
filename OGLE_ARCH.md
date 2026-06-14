@@ -243,6 +243,19 @@ WiFi is a **management plane only**. The gaze DATA path is USB-CDC and runs rega
 
 **Swap-in identity (two-board hardening):** the WiFi identity (IP `192.168.1.202`, mDNS `ogle-iris`) is **board-independent** — flash either DFR0975 and it takes the same address, so OTA and the IRIS-side daemon need no change on a board swap. The only per-board value is the USB serial behind the `/dev/ttyIRIS_OGLE` udev symlink; swapping boards needs a one-line serial re-capture + rule edit (see Pi4 udev rule and `docs/BRINGUP.md`). To make even that board-independent, flash a fixed USB serial string (advanced; requires `ARDUINO_USB_CDC_ON_BOOT=0` + manual `USB.serialNumber()` before `USB.begin()` — not done by default).
 
+### 10.1 HTTP status/management endpoints (fw `O2`)
+
+A sync `WebServer` on `:80` (pumped by `server.handleClient()` once per `loop()`, next to `ArduinoOTA.handle()`) exposes status + live tuning so the IRIS WebUI can show OGLE and retune it without a reflash. This is **management plane only** — the gaze data path stays USB-CDC, and nothing here is logged per-frame (RD-031). `/health` is computed on request from telemetry mirrored off the last emitted `OGLE,` packet. All endpoints are behind `#if OGLE_WIFI`; if WiFi is down they are simply unreachable and tracking is unaffected.
+
+| Method + path | Purpose |
+|---------------|---------|
+| `GET /health` | `{fw, uptime_ms, fps, rssi, ip, heap, cfg{conf,facing_thresh,mode}, face{present,x,y,size,conf,facing,count,age_ms}}`. `face.*` mirrors the last emitted packet; `age_ms` = ms since the last `present=1` frame (GAZE-liveness proxy); `fps` = EMA of processed-frame cadence. |
+| `GET /config` | Current runtime tuning `{conf, facing_thresh, mode}`. |
+| `POST /config?conf=&facing=&mode=` | Validate + apply to the live detector (`detection.confidence()` / `accurate()`/`fast()`) and **persist to NVS** (`Preferences`, namespace `ogle`). `conf` 0.1–1.0, `facing` 0.0–2.0, `mode` `accurate`\|`fast`. Mode flip reallocates the model, so it only fires on an actual change. |
+| `POST /reboot` | `ESP.restart()` (OTA-recoverable either way). |
+
+`OGLE_FACING_THRESH` is now only the **boot default** for the NVS-backed `g_facingThresh` — retune live via `POST /config` instead of reflashing (kills the bench TODO). The IRIS WebUI consumes all of this through a Pi4 `/api/ogle` proxy (avoids browser CORS / mixed-content); see the IRIS repo `pi4/iris_web.py`.
+
 ---
 
 ## 11. Known limits / risks (carry into bench)

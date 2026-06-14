@@ -10,41 +10,48 @@ Current verified state of the OGLE node. Read this at session start. Completed h
 
 | Layer | State |
 |-------|-------|
-| Firmware (`src/main.cpp`) | **BUILT, REPO-ONLY** (fw `O1`). `pio run` SUCCESS (Flash 47.2% with WiFi/OTA). Detection + WiFi/OTA management plane (static `192.168.1.202`, mDNS `ogle-iris`, password OTA). Never flashed yet. |
-| Physical OGLE board | **Not flashed.** No board is running OGLE firmware. |
-| Pi4 integration (IRIS repo) | **REPO-ONLY**, not deployed — gated on this node being flashed first. |
-| End-to-end gaze loop | **Not verified.** No tracking yet. |
-
-Nothing here is FLASHED or VERIFIED. The whole stack is REPO-ONLY pending operator bring-up.
+| Firmware (`src/main.cpp`) | **FLASHED + VERIFIED** (fw `O5`, Flash 48.2%, RAM 20.5%). Detection + WiFi/OTA + HTTP `:80` `/health` (incl. `camera_ok`, `cam_err`) + `/config` (live tuning, NVS) + `/reboot` + USB-serial diagnostics + camera-fault resilience. |
+| Physical OGLE board | **FLASHED O5 + on WiFi at `192.168.1.202`** (rssi −34 dBm). `camera_ok:1`, fps ~10.4. Detection confirmed live — serial values change on face present. Phase 1 **PASSED**. |
+| IRIS WebUI "OGLE Vision" card | **DEPLOYED + VERIFIED** (Pi4 `/home/pi/iris_web.{py,html,js}`, persisted to `/media/root-ro`, md5 RAM==SD, `iris-web.service` active). Card will now show live data since node is up. |
+| Pi4 integration (IRIS repo) | **REPO-ONLY**, not deployed — gated on USB serial capture + udev. |
+| End-to-end gaze loop | **Not verified.** Phase 2 pending. |
 
 ---
 
 ## What's verified
 
-- The firmware **compiles and links** against the real EloquentEsp32cam + DFRobot_AXP313A libraries on `espressif32@6.5.0`. All detection API member names (`detection.faces[i]`, `face.leftEye.x`, `hasKeypoints()`, `face.width/height/score`) and the custom `camera.pinout.pins.*` struct were confirmed against library source and compile clean.
-- The DFR0975 camera pinout and AXP313A enable sequence are taken from the DFRobot DFR0975 wiki.
+- **Camera initializes** on the physical DFR0975 board (`camera_ok:1`). AXP313A bounded-retry path works.
+- **Detection is running** at ~10 fps (accurate mode, landmarks). Serial values change when a face is presented to the camera.
+- **WiFi** associates and holds static `192.168.1.202` (rssi −34 dBm, excellent).
+- **`/health`** responds live: `{"fw":"O5","uptime_ms":10915,"fps":10.4,"rssi":-34,"ip":"192.168.1.202","heap":229092,"camera_ok":1,"cam_err":"", ...}`.
+- **OTA** is accessible (ArduinoOTA running) — future reflashes via `pio run -e firebeetle2_esp32s3_ota -t upload`, no USB dance.
+- Firmware compiles and links against EloquentEsp32cam + DFRobot_AXP313A on `espressif32@6.5.0`.
+- IRIS WebUI "OGLE Vision" card deployed and proxy route live on Pi4.
 
-## What's NOT yet verified (bench/bring-up TODO)
+## What's NOT yet verified (next bring-up steps)
 
-- Camera actually initializes on the physical board (AXP313A path on V1.0 vs V1.1+).
-- The packet stream tracks a real face; plausible `conf`, `size`, `facing` values.
-- Real detection cone + steady fps under room lighting (#9671 envelope ~±22° / 30–45 cm).
-- `OGLE_FACING_THRESH` tuned to real heads.
-- The board's USB serial number (needed for the IRIS udev symlink).
-- WiFi associates to the AP and takes static `192.168.1.202`; `ogle-iris.local` resolves.
-- OTA flashing works (`pio run -e firebeetle2_esp32s3_ota -t upload`) with the `[ota]` password.
-- Set a real `[ota]` password in `platformio_secrets.ini` (change the shipped default); reserve `192.168.1.202` in the router DHCP.
+- ~~USB serial number of this board~~ **CAPTURED**: by-id = `usb-Espressif_USB_JTAG_serial_debug_unit_DC:B4:D9:2B:B7:A8-if00` → `/dev/ttyACM2`. udev rule needs `ATTRS{serial}=="DC:B4:D9:2B:B7:A8"`, `SYMLINK+="ttyIRIS_OGLE"` — fill this in the IRIS repo next session.
+- Packet stream plausibility: `conf`, `size`, `facing` values at known distances/angles.
+- `OGLE_FACING_THRESH` (0.38) tuned to real heads — adjustable live via `POST /config?facing=`.
+- `ogle-iris.local` mDNS resolution — static IP `192.168.1.202` works; mDNS not confirmed.
+- OTA flash verified end-to-end (ArduinoOTA is running but an OTA upload hasn't been attempted yet).
+- Pi4 daemon (`ogle_bridge.py`) connected and forwarding GAZE packets to T41.
+- IRIS eyes acquire and **sustain** tracking (Phase 2 — the real gate).
 
 ---
 
 ## Next action
 
-Operator bring-up, in strict order — see [docs/BRINGUP.md](docs/BRINGUP.md). Do **not** deploy the Pi4 half before this node is flashed and bench-verified (no flashed node ⇒ no USB serial for udev, nothing to test against).
+Phase 2 bring-up — see [docs/BRINGUP.md](docs/BRINGUP.md).
 
-1. Flash this node (BOOT+RST dance), watch the packet stream @ 921600 (Phase 1 acceptance).
-2. Flash IRIS **T41 S136** via the Pi4 path.
-3. Plug OGLE into the Pi4, capture its USB serial, fill the udev placeholder, deploy the IRIS Pi4 half.
-4. Confirm the eyes acquire and **sustain** tracking (Phase 2 — the real gate).
+1. Capture this board's USB serial number: plug into Pi4, `ls /dev/serial/by-id/` or `udevadm info`.
+2. Fill the udev placeholder in IRIS repo (`ttyIRIS_OGLE` symlink rule).
+3. Deploy the Pi4 IRIS half (daemon + udev).
+4. Confirm the eyes acquire and **sustain** tracking (Phase 2 acceptance).
+
+Optional tuning now that detection is live:
+- `curl -X POST http://192.168.1.202/config?facing=0.30` — tighten the yaw gate if too many off-axis faces trigger `facing:1`.
+- `curl -X POST http://192.168.1.202/config?conf=0.40` — lower confidence floor if detection is too sparse.
 
 ---
 
