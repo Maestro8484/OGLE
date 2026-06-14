@@ -42,6 +42,15 @@ No face: `OGLE,0,0,0,0,0,0,0`. Lines starting with `#` are human diagnostics and
 > The brief's illustrative `OGLE,1,318,242,...` predates the 240×240 lock-in; real
 > x,y are 0..239. The Pi4 daemon normalizes against 239.
 
+## Secrets (one-time)
+
+WiFi + OTA credentials live in a gitignored file. Copy the template and fill it in before the first build:
+
+```powershell
+copy platformio_secrets.ini.example platformio_secrets.ini
+# then edit platformio_secrets.ini: [wifi] ssid/password, [ota] password
+```
+
 ## Build
 
 ```powershell
@@ -50,7 +59,7 @@ pio run -e firebeetle2_esp32s3
 
 Pinned to `espressif32@6.5.0` (arduino-esp32 2.0.14) because that core still bundles the esp-dl human-face-detect model EloquentEsp32cam links against. **Do not bump the platform** without re-verifying face detection still builds — arduino-esp32 3.x removed the bundled models.
 
-## Flash (BOOT + RST dance — per DFR0975 wiki)
+## Flash — USB (first time / recovery: BOOT + RST dance, per DFR0975 wiki)
 
 The S3 native USB sometimes won't enter the bootloader on its own. Force it:
 
@@ -59,6 +68,16 @@ The S3 native USB sometimes won't enter the bootloader on its own. Force it:
 3. Release **BOOT**. The board is now in download mode.
 4. `pio run -e firebeetle2_esp32s3 -t upload`
 5. Tap **RST** once to run the new firmware.
+
+## Flash — OTA (after the node is on WiFi)
+
+Once flashed once and joined to WiFi (static `192.168.1.202`, mDNS `ogle-iris`), reflash over the air — no BOOT+RST, no USB needed:
+
+```powershell
+pio run -e firebeetle2_esp32s3_ota -t upload
+```
+
+WiFi is **management/OTA only** — the gaze data path is USB-CDC and works even if WiFi is down. OTA/WiFi up before the camera in `setup()`, so a bad flash never strands the node off-network. Details: [OGLE_ARCH.md](OGLE_ARCH.md) § 10.
 
 ## Phase 1 DONE (bench acceptance — zero IRIS involvement)
 

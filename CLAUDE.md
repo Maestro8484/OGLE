@@ -81,11 +81,12 @@ Do not call anything "done," "working," or "complete" unless it is FLASHED + VER
 
 ```powershell
 pio run -e firebeetle2_esp32s3                 # build (Claude does this)
-pio run -e firebeetle2_esp32s3 -t upload       # flash — operator, after BOOT+RST dance
+pio run -e firebeetle2_esp32s3 -t upload       # USB flash — operator, after BOOT+RST dance
+pio run -e firebeetle2_esp32s3_ota -t upload   # OTA flash over WiFi (192.168.1.202 / ogle-iris.local) — once on the LAN
 pio device monitor -e firebeetle2_esp32s3      # watch the packet stream @ 921600
 ```
 
-Flash entry (S3 native USB won't always auto-enter the bootloader): hold **BOOT**, tap **RST**, release **BOOT**, run upload, then tap **RST** to run. Full steps in [README.md](README.md) and [docs/BRINGUP.md](docs/BRINGUP.md).
+USB flash entry (S3 native USB won't always auto-enter the bootloader): hold **BOOT**, tap **RST**, release **BOOT**, run upload, then tap **RST** to run. Once the node is on WiFi, prefer OTA (no USB dance). Bump `OGLE_FW_VERSION` (top of `src/main.cpp`) before every flash and confirm `# OGLE boot fw=..` on the monitor — it is the only reliable way to know what the board runs. WiFi/OTA = management plane only; the gaze data path is USB-CDC. Full steps + secrets setup in [README.md](README.md), [docs/BRINGUP.md](docs/BRINGUP.md), and [OGLE_ARCH.md](OGLE_ARCH.md) § 10.
 
 ---
 

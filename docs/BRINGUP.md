@@ -16,14 +16,23 @@ Cross-refs: [OGLE_ARCH.md](../OGLE_ARCH.md) (architecture/contract), IRIS repo `
 
 ## Phase 1 — Flash the node, verify the packet stream (zero IRIS involvement)
 
-### 1.1 Build (already done at S136, rebuild if changed)
+### 1.0 Secrets + DHCP reservation (one-time)
 
 ```powershell
 cd C:\Users\SuperMaster\Documents\PlatformIO\OGLE
+copy platformio_secrets.ini.example platformio_secrets.ini
+# edit it: [wifi] ssid/password (your IRIS LAN), [ota] password (choose your own)
+```
+
+In your router, **reserve `192.168.1.202` for this board's MAC** (DHCP static lease) so nothing else grabs it. The firmware sets that IP statically; the reservation just prevents conflicts.
+
+### 1.1 Build (rebuild if changed)
+
+```powershell
 pio run -e firebeetle2_esp32s3
 ```
 
-### 1.2 Flash (BOOT + RST dance)
+### 1.2 Flash — USB (first time / recovery: BOOT + RST dance)
 
 The S3 native USB will not always auto-enter the bootloader. Force it:
 
@@ -32,6 +41,14 @@ The S3 native USB will not always auto-enter the bootloader. Force it:
 3. Release **BOOT** — the board is now in download mode.
 4. `pio run -e firebeetle2_esp32s3 -t upload`
 5. Tap **RST** once to run the new firmware.
+
+On the monitor, confirm `# OGLE boot fw=..`, then `# WiFi up ip=192.168.1.202 host=ogle-iris` (or `# WiFi down ...` if the AP/creds are off — fix and reflash). After this first USB flash, all later reflashes can go **OTA** (no USB, no dance):
+
+```powershell
+pio run -e firebeetle2_esp32s3_ota -t upload     # espota -> 192.168.1.202 / ogle-iris.local, auth from [ota]
+```
+
+If the camera ever fails to init or a flash goes bad, OTA still works — WiFi/OTA come up before the camera and run during the camera-retry loop. Last-resort recovery is always the USB BOOT+RST dance above.
 
 ### 1.3 Watch the stream
 

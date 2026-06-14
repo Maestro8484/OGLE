@@ -24,3 +24,20 @@ Files: `platformio.ini`, `src/main.cpp`, `README.md`, plus the doc set (`CLAUDE.
 The IRIS-side integration (T41 `GAZE` command, `pi4/hardware/ogle_bridge.py`, udev, log gates) shipped in the same IRIS session S136 — see the IRIS `CHANGELOG.md` S136 and `OGLE_ARCH.md` § 9.
 
 **Rollback:** `git checkout <commit>~1 -- src/main.cpp platformio.ini` and reflash the prior firmware.
+
+---
+
+## 2026-06-14 — WiFi + OTA management plane, secrets hygiene, IRIS doc integration
+
+**Status:** BUILT, REPO-ONLY. `pio run` SUCCESS (Flash 47.2% with the WiFi/OTA stack).
+
+Hardening pass to make OGLE a permanent, swap-in replacement for the dead T4.1 Person Sensor.
+
+- **WiFi (management plane only)** — `WiFi.h`, static IP **192.168.1.202** (gw `.1`, /24, DNS `.1`), hostname/mDNS **`ogle-iris`**, auto-reconnect, `setSleep(false)`. Boot does **not** block on WiFi (bounded 6 s) — the gaze DATA path stays USB-CDC and runs regardless. `OGLE_FW_VERSION` (`O1`) added to the boot banner.
+- **OTA (ArduinoOTA)** — password-protected (`[ota]` in secrets), hostname `ogle-iris`. Brought up **before** the camera and serviced inside the camera-init retry loop, so a bad flash / camera fault never strands the node off-network. New env `firebeetle2_esp32s3_ota` (`espota` → `192.168.1.202`): `pio run -e firebeetle2_esp32s3_ota -t upload`.
+- **Identity** — USB product string set to `OGLE` (idVendor `303a`); per-board MAC serial still backs the Pi4 `ttyIRIS_OGLE` udev symlink. WiFi identity (IP + mDNS) is **board-independent**, so a swap to the spare DFR0975 needs no daemon/OTA change (only a one-line udev serial re-capture).
+- **Secrets hygiene** — WiFi + OTA creds moved out of `platformio.ini` into gitignored `platformio_secrets.ini` (`${wifi.*}` / `${ota.password}`), with `platformio_secrets.ini.example`. (Local history was rewritten earlier so the plaintext WiFi creds were never in a pushable commit.)
+- **IRIS-side docs updated** (in the IRIS repo, same date) so all references are accurate with OGLE as the staged eye-tracking source: `IRIS_ARCH.md` (System Roles, System Architecture network table + `192.168.1.202`, udev table + `ttyIRIS_OGLE`, T4.1 Person Sensor section marked DEAD/superseded, Serial Protocol + `GAZE`/`OGLE,` packet), `CLAUDE.md` (symlink hard rule + OGLE ownership note). The OGLE camera mounts in the same IRIS face hole the dead Person Sensor's lens occupied. The Teensy **4.0** Person Sensor (servo pan) is a different chip and still works.
+- All docs unwrapped to one-paragraph-per-line; `OGLE_ARCH.md` gained § 10 (management plane).
+
+**Rollback:** `git checkout <commit>~1 -- src/main.cpp platformio.ini` and reflash the prior firmware (USB or OTA).

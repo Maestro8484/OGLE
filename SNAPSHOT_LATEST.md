@@ -10,7 +10,7 @@ Current verified state of the OGLE node. Read this at session start. Completed h
 
 | Layer | State |
 |-------|-------|
-| Firmware (`src/main.cpp`) | **BUILT, REPO-ONLY.** `pio run` SUCCESS (RAM 11.3%, Flash 32.8%). Never flashed yet. |
+| Firmware (`src/main.cpp`) | **BUILT, REPO-ONLY** (fw `O1`). `pio run` SUCCESS (Flash 47.2% with WiFi/OTA). Detection + WiFi/OTA management plane (static `192.168.1.202`, mDNS `ogle-iris`, password OTA). Never flashed yet. |
 | Physical OGLE board | **Not flashed.** No board is running OGLE firmware. |
 | Pi4 integration (IRIS repo) | **REPO-ONLY**, not deployed — gated on this node being flashed first. |
 | End-to-end gaze loop | **Not verified.** No tracking yet. |
@@ -31,6 +31,9 @@ Nothing here is FLASHED or VERIFIED. The whole stack is REPO-ONLY pending operat
 - Real detection cone + steady fps under room lighting (#9671 envelope ~±22° / 30–45 cm).
 - `OGLE_FACING_THRESH` tuned to real heads.
 - The board's USB serial number (needed for the IRIS udev symlink).
+- WiFi associates to the AP and takes static `192.168.1.202`; `ogle-iris.local` resolves.
+- OTA flashing works (`pio run -e firebeetle2_esp32s3_ota -t upload`) with the `[ota]` password.
+- Set a real `[ota]` password in `platformio_secrets.ini` (change the shipped default); reserve `192.168.1.202` in the router DHCP.
 
 ---
 

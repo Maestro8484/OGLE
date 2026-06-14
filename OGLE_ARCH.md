@@ -223,30 +223,55 @@ X/Y flips depend on the **physical camera mounting** and must be confirmed at th
 
 ---
 
-## 10. Known limits / risks (carry into bench)
+## 10. Management plane — WiFi, OTA, board identity
 
-- **Detection envelope** on this headless board is ~**±22° / 30–45 cm** out of the box (#9671). Measure the real usable cone + steady fps under room lighting before relying on it. IRIS engages frontally at desk distance, so this should land soft — but verify (see [docs/BRINGUP.md](docs/BRINGUP.md)).
-- **`is_facing`** is a landmark heuristic; tune the threshold at the bench.
-- **USB rail** draw ~200–500 mA on the Pi4 — confirm PSU headroom.
+WiFi is a **management plane only**. The gaze DATA path is USB-CDC and runs regardless of WiFi state — boot never blocks on WiFi, and a down AP only costs OTA reachability, not tracking. WiFi exists so the node is OTA-flashable in place (no BOOT+RST USB dance once it is mounted in the IRIS face) and has a fixed, board-independent address/identity on the IRIS LAN.
+
+| Item | Value | Set in |
+|------|-------|--------|
+| Static IP | `192.168.1.202` | `platformio.ini` build flag `OGLE_STATIC_IP` (also reserve it in the router DHCP) |
+| Gateway / subnet / DNS | `192.168.1.1` / `255.255.255.0` / `192.168.1.1` | `OGLE_GATEWAY` / `OGLE_SUBNET` / `OGLE_DNS` |
+| Hostname / mDNS | `ogle-iris` → `ogle-iris.local` | `OGLE_HOSTNAME` + `ArduinoOTA.setHostname` |
+| WiFi SSID / password | from `platformio_secrets.ini` `[wifi]` | `${wifi.ssid}` / `${wifi.password}` (gitignored) |
+| OTA auth password | from `platformio_secrets.ini` `[ota]` | `${ota.password}` (gitignored) |
+| USB product string | `OGLE` | build flag `USB_PRODUCT` (shows in lsusb / Device Manager) |
+| USB idVendor | `303a` (Espressif S3 native USB) | fixed by silicon |
+| USB serial | MAC-derived, unique per board | silicon — used by the Pi4 udev `ttyIRIS_OGLE` rule |
+| Firmware version | `OGLE_FW_VERSION` (e.g. `O1`) | `src/main.cpp`; printed `# OGLE boot fw=..`; bump before every flash |
+
+**OTA flashing** (once on the LAN): `pio run -e firebeetle2_esp32s3_ota -t upload` (espota → `192.168.1.202` / `ogle-iris.local`, auth from `[ota]`). USB fallback: flash the default env with the BOOT+RST dance. WiFi/OTA come up **before** the camera in `setup()`, and `ArduinoOTA.handle()` also runs inside the camera-init retry loop, so a bad flash or a camera fault never strands the node off-network — you can always OTA-recover.
+
+**Swap-in identity (two-board hardening):** the WiFi identity (IP `192.168.1.202`, mDNS `ogle-iris`) is **board-independent** — flash either DFR0975 and it takes the same address, so OTA and the IRIS-side daemon need no change on a board swap. The only per-board value is the USB serial behind the `/dev/ttyIRIS_OGLE` udev symlink; swapping boards needs a one-line serial re-capture + rule edit (see Pi4 udev rule and `docs/BRINGUP.md`). To make even that board-independent, flash a fixed USB serial string (advanced; requires `ARDUINO_USB_CDC_ON_BOOT=0` + manual `USB.serialNumber()` before `USB.begin()` — not done by default).
 
 ---
 
-## 11. Repo file map
+## 11. Known limits / risks (carry into bench)
+
+- **Detection envelope** on this headless board is ~**±22° / 30–45 cm** out of the box (#9671). Measure the real usable cone + steady fps under room lighting before relying on it. IRIS engages frontally at desk distance, so this should land soft — but verify (see [docs/BRINGUP.md](docs/BRINGUP.md)).
+- **`is_facing`** is a landmark heuristic; tune the threshold at the bench.
+- **USB rail** draw ~200–500 mA on the Pi4, **plus ~80–150 mA when WiFi is active** — confirm PSU headroom. (`WiFi.setSleep(false)` keeps RF awake for steady camera timing + responsive OTA, at the cost of that draw.)
+
+---
+
+## 12. Repo file map
 
 ```
 OGLE/
-├── platformio.ini          build env, platform/lib pins, build flags
-├── src/main.cpp            the entire node firmware
-├── README.md               quickstart: contract, build, flash, Phase-1 acceptance
-├── CLAUDE.md               AI-agent operating rules
-├── OGLE_ARCH.md            this file — architecture / pinout / contract / integration
-├── SNAPSHOT_LATEST.md      current verified state + bring-up status
-├── CHANGELOG.md            completed history
+├── platformio.ini                  build envs (USB + OTA), platform/lib pins, build flags
+├── platformio_secrets.ini          GITIGNORED — real WiFi + OTA creds ([wifi]/[ota])
+├── platformio_secrets.ini.example  template for the above
+├── src/main.cpp                    the entire node firmware
+├── README.md                       quickstart: contract, build, flash (USB + OTA), Phase-1 acceptance
+├── CLAUDE.md                       AI-agent operating rules
+├── OGLE_ARCH.md                    this file — architecture / pinout / contract / management plane / integration
+├── SNAPSHOT_LATEST.md              current verified state + bring-up status
+├── CHANGELOG.md                    completed history
 └── docs/
-    └── BRINGUP.md          operator step-by-step: flash, serial capture, deploy, bench-tune, accept
+    ├── BRINGUP.md                  operator step-by-step: flash, serial capture, deploy, bench-tune, accept
+    └── CLAUDE_PROJECT_SETUP.md      copy/paste blocks for a Claude.ai Project (description / instructions / primer)
 ```
 
-## 12. Glossary
+## 13. Glossary
 
 - **DFR0975** — DFRobot FireBeetle 2 ESP32-S3 (N16R8) board SKU.
 - **Frozen contract** — the `OGLE,...` USB-CDC line; a published interface, changed only in lockstep with the Pi4 parser.

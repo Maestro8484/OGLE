@@ -28,6 +28,12 @@
 #include <eloquent_esp32cam.h>
 #include <eloquent_esp32cam/face/detection.h>
 
+// Firmware version — bump before every flash; printed on boot as "# OGLE boot fw=..".
+// Lets the operator confirm what the board is actually running (USB monitor or OTA log).
+#ifndef OGLE_FW_VERSION
+#define OGLE_FW_VERSION "O1"
+#endif
+
 #if OGLE_USE_AXP313A
 #include "DFRobot_AXP313A.h"
 static DFRobot_AXP313A axp;
@@ -43,6 +49,53 @@ using eloq::face::detection;
 #ifndef OGLE_FACING_THRESH
 #define OGLE_FACING_THRESH 0.38f
 #endif
+
+// ── WiFi + OTA (management plane only — the gaze DATA path stays USB-CDC) ──────
+// WiFi exists so the node is OTA-flashable in place (no BOOT+RST USB dance) and
+// has a stable address/identity on the IRIS LAN. It is NOT on the gaze data path:
+// even with WiFi down, the USB-CDC OGLE packet stream runs normally. Boot never
+// blocks on WiFi. All values come from platformio.ini build flags / secrets.
+#if OGLE_WIFI
+#include <WiFi.h>
+#include <ESPmDNS.h>
+#include <ArduinoOTA.h>
+
+#ifndef OGLE_HOSTNAME
+#define OGLE_HOSTNAME "ogle-iris"
+#endif
+
+static void setupNetwork() {
+  WiFi.persistent(false);
+  WiFi.mode(WIFI_STA);
+  WiFi.setHostname(OGLE_HOSTNAME);
+  WiFi.setSleep(false);  // no modem-sleep — steadier camera timing + responsive OTA
+#if defined(OGLE_STATIC_IP) && defined(OGLE_GATEWAY) && defined(OGLE_SUBNET) && defined(OGLE_DNS)
+  IPAddress ip, gw, sn, dns;
+  if (ip.fromString(OGLE_STATIC_IP) && gw.fromString(OGLE_GATEWAY) &&
+      sn.fromString(OGLE_SUBNET) && dns.fromString(OGLE_DNS)) {
+    WiFi.config(ip, gw, sn, dns);
+  }
+#endif
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  // Bounded wait so a down AP can't stall the gaze stream — proceed regardless.
+  uint32_t t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 6000) delay(100);
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.print("# WiFi up ip="); Serial.print(WiFi.localIP());
+    Serial.print(" host="); Serial.println(OGLE_HOSTNAME);
+  } else {
+    Serial.println("# WiFi down -- continuing on USB-CDC, will auto-reconnect");
+  }
+  ArduinoOTA.setHostname(OGLE_HOSTNAME);
+#ifdef OGLE_OTA_PASS
+  ArduinoOTA.setPassword(OGLE_OTA_PASS);
+#endif
+  ArduinoOTA.onStart([]() { Serial.println("# OTA start"); });
+  ArduinoOTA.onError([](ota_error_t e) { Serial.printf("# OTA error %u\n", e); });
+  ArduinoOTA.begin();
+}
+#endif  // OGLE_WIFI
 
 #if OGLE_USE_AXP313A
 // Bound the AXP313A power-up: a V1.1+ board powers the camera directly and has no
@@ -94,7 +147,14 @@ static void emitNoFace() {
 void setup() {
   Serial.begin(921600);
   delay(2000);
-  Serial.println("# OGLE boot");
+  Serial.print("# OGLE boot fw=");
+  Serial.println(OGLE_FW_VERSION);
+
+#if OGLE_WIFI
+  // Bring up WiFi/OTA BEFORE the camera: if the camera ever fails to init, the
+  // node must still be reachable to OTA-recover instead of needing the bench.
+  setupNetwork();
+#endif
 
 #if OGLE_USE_AXP313A
   powerUpCamera();
@@ -114,12 +174,18 @@ void setup() {
   while (!camera.begin().isOk()) {
     Serial.print("# camera.begin failed: ");
     Serial.println(camera.exception.toString());
+#if OGLE_WIFI
+    ArduinoOTA.handle();  // stay OTA-flashable even if the camera never inits
+#endif
     delay(1000);
   }
   Serial.println("# OGLE camera OK");
 }
 
 void loop() {
+#if OGLE_WIFI
+  ArduinoOTA.handle();
+#endif
   if (!camera.capture().isOk() || !detection.run().isOk()) {
     emitNoFace();
     return;
