@@ -1,0 +1,88 @@
+# OGLE-Node
+
+Standalone ESP32-S3 face-tracking vision node. A surgery-free drop-in replacement
+for IRIS's dead Teensy-4.1 Person Sensor (RD-033). OGLE detects the nearest face
+on-device and streams a frozen ASCII packet over USB-CDC; a Pi4 daemon
+(`hardware/ogle_bridge.py` in the IRIS repo) turns that into eye-gaze commands.
+
+**This repo is independent of the IRIS repo.** No IRIS deploy gates, no overlayfs
+rules. Phase 1 here is REPO-ONLY; you flash the board over USB.
+
+## Hardware
+
+- **Board:** DFRobot FireBeetle 2 ESP32-S3, SKU **DFR0975** (N16R8: 16MB flash, 8MB OPI PSRAM)
+- **Camera:** OV2640 on the onboard DVP connector
+- Two identical DFR0975 boards exist; one is the build target, the other is spare / 2nd node.
+
+## Frozen output contract
+
+ASCII line over USB-CDC @ **921600**:
+
+```
+OGLE,present,x,y,size,conf,facing,count\n
+```
+
+| field   | meaning                                                        |
+|---------|---------------------------------------------------------------|
+| present | 1 if a nearest face is reported, else 0                       |
+| x, y    | bbox **center**, 0..239 frame space                           |
+| size    | bbox area in px (width × height)                              |
+| conf    | 0..100 (detection score ×100)                                 |
+| facing  | 0/1 yaw gate from the 5 landmarks (accurate detection only)   |
+| count   | number of faces detected this frame                          |
+
+No face: `OGLE,0,0,0,0,0,0,0`. Lines starting with `#` are human diagnostics and
+are ignored by the daemon.
+
+> The brief's illustrative `OGLE,1,318,242,...` predates the 240×240 lock-in; real
+> x,y are 0..239. The Pi4 daemon normalizes against 239.
+
+## Build
+
+```powershell
+pio run -e firebeetle2_esp32s3
+```
+
+Pinned to `espressif32@6.5.0` (arduino-esp32 2.0.14) because that core still
+bundles the esp-dl human-face-detect model EloquentEsp32cam links against.
+**Do not bump the platform** without re-verifying face detection still builds —
+arduino-esp32 3.x removed the bundled models.
+
+## Flash (BOOT + RST dance — per DFR0975 wiki)
+
+The S3 native USB sometimes won't enter the bootloader on its own. Force it:
+
+1. Hold **BOOT**.
+2. Tap **RST** (still holding BOOT).
+3. Release **BOOT**. The board is now in download mode.
+4. `pio run -e firebeetle2_esp32s3 -t upload`
+5. Tap **RST** once to run the new firmware.
+
+## Phase 1 DONE (bench acceptance — zero IRIS involvement)
+
+Sit in front of OGLE, open a serial terminal on SuperMaster at **921600**:
+
+```powershell
+pio device monitor -e firebeetle2_esp32s3
+```
+
+Expect `# OGLE camera OK`, then a stream of `OGLE,1,...` lines whose `x` tracks
+left/right and `y` up/down as you move, `size` grows as you lean in, `conf` is
+plausibly high (~70-95), and `facing` flips to 0 when you turn your head away.
+`OGLE,0,...` when you leave frame.
+
+## Known bench risks (measure BEFORE Phase 2)
+
+- **Detection envelope** on this headless board is ~±22° / 30–45 cm out of the box
+  (#9671). Measure the real usable cone + steady fps under room lighting. IRIS
+  engages frontally at desk distance, so this should land soft — but verify.
+- **is_facing** is a landmark heuristic; tune `OGLE_FACING_THRESH` (platformio.ini)
+  at the bench.
+- **USB rail:** continuous S3+OV2640 inference draws ~200–500 mA on the Pi4 USB
+  rail; confirm PSU headroom before leaving it plugged into IRIS.
+
+## AXP313A power note
+
+DFR0975 **V1.0** gates camera power through an AXP313A (enabled here, bounded so a
+**V1.1+** board — which powers the camera directly — proceeds instead of hanging).
+If `camera.begin` fails on a V1.0 board, the AXP power-up is the first suspect.
