@@ -31,7 +31,7 @@
 // Firmware version — bump before every flash; printed on boot as "# OGLE boot fw=..".
 // Lets the operator confirm what the board is actually running (USB monitor or OTA log).
 #ifndef OGLE_FW_VERSION
-#define OGLE_FW_VERSION "O5"
+#define OGLE_FW_VERSION "O6"
 #endif
 
 // USB-serial diagnostics: WiFi connect/disconnect events + a periodic heartbeat that
@@ -135,18 +135,39 @@ static void httpJson(int code, const String& body) {
   server.send(code, "application/json", body);
 }
 
+// Why the node last (re)started — surfaced in /health so a remote operator can tell a
+// clean boot apart from a brownout/panic/watchdog WITHOUT USB serial open. Directly
+// serves the documented USB-rail power risk (OGLE_ARCH §11: ~200-500mA + WiFi): if the
+// node keeps reappearing with reset="brownout", that's a PSU-headroom problem, not fw.
+static const char* resetReasonStr() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON:   return "poweron";
+    case ESP_RST_SW:        return "sw";        // ESP.restart() (e.g. POST /reboot, OTA)
+    case ESP_RST_PANIC:     return "panic";     // firmware crash
+    case ESP_RST_INT_WDT:   return "int_wdt";
+    case ESP_RST_TASK_WDT:  return "task_wdt";  // a task hung (e.g. stuck detection)
+    case ESP_RST_WDT:       return "wdt";
+    case ESP_RST_BROWNOUT:  return "brownout";  // PSU sag — the §11 power-budget risk
+    case ESP_RST_DEEPSLEEP: return "deepsleep";
+    case ESP_RST_EXT:       return "ext";       // RST button
+    case ESP_RST_SDIO:      return "sdio";
+    default:                return "unknown";
+  }
+}
+
 // GET /health — computed-on-request status snapshot (never logged, RD-031).
 static void handleHealth() {
   uint32_t now = millis();
-  char buf[640];
+  char buf[768];
   snprintf(buf, sizeof(buf),
     "{\"fw\":\"%s\",\"uptime_ms\":%lu,\"fps\":%.1f,\"rssi\":%d,\"ip\":\"%s\","
-    "\"heap\":%u,\"camera_ok\":%d,\"cam_err\":\"%s\","
+    "\"heap\":%u,\"wifi_up\":%d,\"reset\":\"%s\",\"camera_ok\":%d,\"cam_err\":\"%s\","
     "\"cfg\":{\"conf\":%.2f,\"facing_thresh\":%.2f,\"mode\":\"%s\"},"
     "\"face\":{\"present\":%d,\"x\":%d,\"y\":%d,\"size\":%ld,\"conf\":%d,"
     "\"facing\":%d,\"count\":%d,\"age_ms\":%lu}}",
     OGLE_FW_VERSION, (unsigned long)now, g_fps, (int)WiFi.RSSI(),
     WiFi.localIP().toString().c_str(), (unsigned)ESP.getFreeHeap(),
+    (WiFi.status() == WL_CONNECTED) ? 1 : 0, resetReasonStr(),
     g_cameraOk ? 1 : 0, g_camErr.c_str(),
     g_conf, g_facingThresh, g_accurate ? "accurate" : "fast",
     g_present ? 1 : 0, g_fx, g_fy, g_fsize, g_fconf, g_ffacing, g_fcount,
@@ -187,6 +208,60 @@ static void handleReboot() {
   httpJson(200, "{\"ok\":1,\"msg\":\"rebooting\"}");
   delay(200);
   ESP.restart();
+}
+
+// GET / — self-hosted bench console (PROGMEM, ~2KB flash, 0 RAM until requested).
+// Makes the node SELF-SUFFICIENT for the Phase-2 bench tuning: point a browser at
+// 192.168.1.202 and watch live face/fps/heap + drag the conf/facing sliders — no Pi4
+// proxy, no curl. Vanilla JS, no external deps (must work offline on the IRIS LAN).
+// Management plane only — it reads /health and writes /config, never the gaze contract.
+static const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1"><title>OGLE</title>
+<style>
+body{font:14px system-ui,sans-serif;margin:0;padding:16px;background:#111;color:#ddd}
+h1{font-size:18px;margin:0 0 12px}
+.g{display:grid;grid-template-columns:auto 1fr;gap:3px 14px;margin-bottom:16px}
+.k{color:#888}.v{font-variant-numeric:tabular-nums}
+.dot{display:inline-block;width:11px;height:11px;border-radius:50%;vertical-align:middle}
+.on{background:#3c3}.off{background:#c33}
+fieldset{border:1px solid #333;border-radius:6px;margin:0 0 12px;padding:8px 12px}
+legend{color:#888;padding:0 6px}label{display:block;margin:10px 0}
+input[type=range]{width:100%}.num{color:#6cf}
+button{background:#244;color:#dff;border:1px solid #366;border-radius:5px;padding:6px 12px;cursor:pointer}
+</style>
+<h1>OGLE <span id=fw class=num></span> <span id=cam class="dot off"></span></h1>
+<div class=g id=stat></div>
+<fieldset><legend>tuning (live, saved to NVS)</legend>
+<label>confidence <span id=cv class=num></span><input id=conf type=range min=0.1 max=1 step=0.05></label>
+<label>facing thresh <span id=ftv class=num></span><input id=facing type=range min=0 max=2 step=0.02></label>
+<label>mode <select id=mode><option>accurate</option><option>fast</option></select></label>
+</fieldset>
+<button onclick=reboot()>reboot node</button>
+<script>
+const $=s=>document.querySelector(s),row=(k,v)=>'<div class=k>'+k+'</div><div class=v>'+v+'</div>'
+let lock=0
+async function poll(){try{const h=await(await fetch('/health')).json(),f=h.face
+ $('#fw').textContent='fw '+h.fw;$('#cam').className='dot '+(h.camera_ok?'on':'off')
+ $('#stat').innerHTML=row('present',f.present?'YES':'no')+row('x,y',f.x+', '+f.y)
+  +row('size',f.size)+row('conf',f.conf)+row('facing',f.facing?'1':'0')+row('count',f.count)
+  +row('age',f.age_ms+' ms')+row('fps',h.fps)+row('rssi',h.rssi+' dBm')+row('heap',h.heap)
+  +row('ip',h.ip)+row('wifi',h.wifi_up?'up':'down')+row('reset',h.reset)+row('cam_err',h.cam_err||'-')
+ if(!lock){$('#conf').value=h.cfg.conf;$('#cv').textContent=h.cfg.conf
+  $('#facing').value=h.cfg.facing_thresh;$('#ftv').textContent=h.cfg.facing_thresh;$('#mode').value=h.cfg.mode}
+ }catch(e){$('#cam').className='dot off'}}
+async function send(q){lock=1;await fetch('/config?'+q,{method:'POST'});setTimeout(()=>lock=0,900)}
+$('#conf').oninput=e=>$('#cv').textContent=e.target.value
+$('#conf').onchange=e=>send('conf='+e.target.value)
+$('#facing').oninput=e=>$('#ftv').textContent=e.target.value
+$('#facing').onchange=e=>send('facing='+e.target.value)
+$('#mode').onchange=e=>send('mode='+e.target.value)
+function reboot(){if(confirm('Reboot OGLE?'))fetch('/reboot',{method:'POST'})}
+poll();setInterval(poll,750)
+</script>)HTML";
+
+static void handleRoot() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.send_P(200, "text/html", INDEX_HTML);
 }
 
 static void setupNetwork() {
@@ -245,13 +320,14 @@ static void setupNetwork() {
   ArduinoOTA.onError([](ota_error_t e) { Serial.printf("# OTA error %u\n", e); });
   ArduinoOTA.begin();
 
+  server.on("/",       HTTP_GET,  handleRoot);    // self-hosted bench console
   server.on("/health", HTTP_GET,  handleHealth);
   server.on("/config", HTTP_GET,  handleConfigGet);
   server.on("/config", HTTP_POST, handleConfigPost);
   server.on("/reboot", HTTP_POST, handleReboot);
   server.onNotFound([]() { httpJson(404, "{\"err\":\"not found\"}"); });
   server.begin();
-  Serial.println("# HTTP up :80 (/health /config /reboot)");
+  Serial.println("# HTTP up :80 (/ /health /config /reboot)");
 }
 #endif  // OGLE_WIFI
 
@@ -383,6 +459,12 @@ void loop() {
   if (!camera.capture().isOk() || !detection.run().isOk()) {
     g_present = false;     // keep last-known x/y so the age climbs; mark not-present
     emitNoFace();
+    // Pace the FAULT path only. A persistent post-boot camera fault makes capture()
+    // fail instantly, which would tight-loop and flood the CDC (and the Pi4 parser)
+    // with thousands of OGLE,0 lines/sec. A healthy no-face frame is already paced by
+    // the ~80 ms detection.run(), so this never throttles normal operation. The mgmt
+    // plane (OTA/HTTP) already ran at the top of loop(), so it stays responsive.
+    delay(20);
     return;
   }
 

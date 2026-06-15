@@ -2,7 +2,7 @@
 
 Current verified state of the OGLE node. Read this at session start. Completed history is in [CHANGELOG.md](CHANGELOG.md); architecture is in [OGLE_ARCH.md](OGLE_ARCH.md).
 
-**Session:** S136 (IRIS session tag) | **Date:** 2026-06-14 | **Branch:** `main`
+**Session:** 2026-06-15 review pass | **Date:** 2026-06-15 | **Branch:** `main`
 
 ---
 
@@ -10,8 +10,8 @@ Current verified state of the OGLE node. Read this at session start. Completed h
 
 | Layer | State |
 |-------|-------|
-| Firmware (`src/main.cpp`) | **FLASHED + VERIFIED** (fw `O5`, Flash 48.2%, RAM 20.5%). Detection + WiFi/OTA + HTTP `:80` `/health` (incl. `camera_ok`, `cam_err`) + `/config` (live tuning, NVS) + `/reboot` + USB-serial diagnostics + camera-fault resilience. |
-| Physical OGLE board | **FLASHED O5 + on WiFi at `192.168.1.202`** (rssi −34 dBm). `camera_ok:1`, fps ~10.4. Detection confirmed live — serial values change on face present. Phase 1 **PASSED**. |
+| Firmware (`src/main.cpp`) | **fw `O6` BUILT, REPO-ONLY** (Flash 48.3%, RAM 20.5%) — board still runs `O5`. O6 adds: self-hosted `GET /` bench console (live status + tuning sliders), `/health` `reset`+`wifi_up` fields, fault-path pacing. Management-plane/robustness only — frozen contract, detection, pinout, platform pin all untouched. Last **FLASHED + VERIFIED**: `O5`. |
+| Physical OGLE board | **FLASHED O5 + on WiFi at `192.168.1.202`** (rssi −34 dBm). `camera_ok:1`, fps ~10.4. Detection confirmed live — serial values change on face present. Phase 1 **PASSED**. (O6 not yet flashed.) |
 | IRIS WebUI "OGLE Vision" card | **DEPLOYED + VERIFIED** (Pi4 `/home/pi/iris_web.{py,html,js}`, persisted to `/media/root-ro`, md5 RAM==SD, `iris-web.service` active). Card will now show live data since node is up. |
 | Pi4 integration (IRIS repo) | **REPO-ONLY**, not deployed — gated on USB serial capture + udev. |
 | End-to-end gaze loop | **Not verified.** Phase 2 pending. |
@@ -41,6 +41,8 @@ Current verified state of the OGLE node. Read this at session start. Completed h
 ---
 
 ## Next action
+
+**Flash `O6`** (OTA preferred now the node is on WiFi): `pio run -e firebeetle2_esp32s3_ota -t upload`, or USB with the BOOT+RST dance. Confirm `# OGLE boot fw=O6` and browse to `http://192.168.1.202/` for the new bench console. Then continue Phase 2.
 
 Phase 2 bring-up — see [docs/BRINGUP.md](docs/BRINGUP.md).
 

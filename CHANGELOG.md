@@ -93,3 +93,20 @@ Small remote-diagnosis hardening: surface the exact `camera.begin()` failure rea
 **Rollback:** `git checkout <commit>~1 -- src/main.cpp` and reflash (USB COM16 or OTA at 192.168.1.202). ArduinoOTA is running during the camera-fault loop so OTA flash is viable even with a stuck camera.
 
 **VERIFIED (same session):** Operator flashed O5 (USB, COM16). Serial confirms detection live — values change on face presented. `/health` returns `{"fw":"O5","fps":10.4,"rssi":-34,"camera_ok":1,"cam_err":"", ...}`. `camera_ok:1`, Phase 1 **PASSED**.
+
+---
+
+## 2026-06-15 — Self-hosted bench console + reset/wifi diagnostics + fault-path pacing (fw `O6`)
+
+**Status:** BUILT, REPO-ONLY. `pio run` SUCCESS (Flash 48.2% → **48.3%**, RAM 20.5% — +~2 KB for the PROGMEM HTML). Not flashed.
+
+Review-pass hardening of the **management plane and robustness only** — the frozen `OGLE,` USB-CDC data contract, the detection algorithm, the DFR0975 pinout, and the `espressif32@6.5.0` pin are all untouched.
+
+- **`GET /` self-hosted bench console** — a ~2 KB vanilla-JS page served from PROGMEM (`send_P`, 0 RAM until requested, no external deps so it works offline on the IRIS LAN). Polls `/health` every 750 ms (live face/fps/heap/rssi/camera_ok/reset) and exposes the same tuning sliders the Pi4 proxy does (`conf`, `facing_thresh`, `mode`) plus a reboot button, all POSTing to `/config`. Makes the node **self-sufficient for Phase-2 bench tuning** — browse to `192.168.1.202`, no Pi4 proxy or `curl` needed. Previously `/` returned the JSON 404.
+- **`/health` gains `reset` + `wifi_up`** — `reset` maps `esp_reset_reason()` to a short string (`poweron`/`sw`/`panic`/`brownout`/`task_wdt`/…). Directly serves the documented USB-rail power risk (OGLE_ARCH §11): a node that keeps reappearing with `reset:"brownout"` is a PSU-headroom problem, readable over the network without USB serial. Buffer bumped 640 → 768 B. Additive JSON only — the Pi4 daemon ignores HTTP entirely; the IRIS WebUI just sees extra fields.
+- **Fault-path pacing in `loop()`** — a persistent post-boot camera fault makes `camera.capture()` fail instantly, which previously tight-looped and flooded the CDC (and the Pi4 parser) with thousands of `OGLE,0` lines/sec. Added a 20 ms `delay()` on the **error branch only** (caps it at ~50 Hz); healthy no-face frames are still paced by the ~80 ms `detection.run()`, and the mgmt plane already ran at the top of `loop()`, so OTA/HTTP stay responsive.
+- `OGLE_FW_VERSION` bumped `O5` → **`O6`**; boot banner now prints `# HTTP up :80 (/ /health /config /reboot)`.
+
+**Deferred (proposed, not implemented — each risks the VERIFIED detection path, own session):** a `/snapshot` JPEG endpoint (view the live frame in a browser to confirm camera mounting + X/Y flip direction — the unverified Phase-2 item) and multi-face nearest-face hysteresis (stop "nearest" flip-flopping between two equidistant faces; lower priority since the Pi4 already EMA-smooths).
+
+**Rollback:** `git checkout <commit>~1 -- src/main.cpp` (reverts to `O5`) and reflash (USB COM16 or OTA at 192.168.1.202).

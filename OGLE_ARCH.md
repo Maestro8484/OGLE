@@ -249,7 +249,8 @@ A sync `WebServer` on `:80` (pumped by `server.handleClient()` once per `loop()`
 
 | Method + path | Purpose |
 |---------------|---------|
-| `GET /health` | `{fw, uptime_ms, fps, rssi, ip, heap, cfg{conf,facing_thresh,mode}, face{present,x,y,size,conf,facing,count,age_ms}}`. `face.*` mirrors the last emitted packet; `age_ms` = ms since the last `present=1` frame (GAZE-liveness proxy); `fps` = EMA of processed-frame cadence. |
+| `GET /` | **Self-hosted bench console** (fw `O6`) — a ~2 KB vanilla-JS page (PROGMEM, no external deps, works offline on the LAN) that polls `/health` and exposes the `conf`/`facing`/`mode` sliders + a reboot button. Lets the operator watch live status and tune detection from a browser at `192.168.1.202` with **no Pi4 proxy or `curl`** — the self-sufficient path for Phase-2 bench tuning. |
+| `GET /health` | `{fw, uptime_ms, fps, rssi, ip, heap, wifi_up, reset, camera_ok, cam_err, cfg{conf,facing_thresh,mode}, face{present,x,y,size,conf,facing,count,age_ms}}`. `face.*` mirrors the last emitted packet; `age_ms` = ms since the last `present=1` frame (GAZE-liveness proxy); `fps` = EMA of processed-frame cadence. `reset` (fw `O6`) = `esp_reset_reason()` as a string (`poweron`/`sw`/`panic`/`brownout`/`task_wdt`/…) — tells a clean boot from a brownout over the network (serves the §11 USB-rail power risk); `wifi_up` (fw `O6`) = STA-connected flag. |
 | `GET /config` | Current runtime tuning `{conf, facing_thresh, mode}`. |
 | `POST /config?conf=&facing=&mode=` | Validate + apply to the live detector (`detection.confidence()` / `accurate()`/`fast()`) and **persist to NVS** (`Preferences`, namespace `ogle`). `conf` 0.1–1.0, `facing` 0.0–2.0, `mode` `accurate`\|`fast`. Mode flip reallocates the model, so it only fires on an actual change. |
 | `POST /reboot` | `ESP.restart()` (OTA-recoverable either way). |
