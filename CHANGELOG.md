@@ -110,3 +110,45 @@ Review-pass hardening of the **management plane and robustness only** — the fr
 **Deferred (proposed, not implemented — each risks the VERIFIED detection path, own session):** a `/snapshot` JPEG endpoint (view the live frame in a browser to confirm camera mounting + X/Y flip direction — the unverified Phase-2 item) and multi-face nearest-face hysteresis (stop "nearest" flip-flopping between two equidistant faces; lower priority since the Pi4 already EMA-smooths).
 
 **Rollback:** `git checkout <commit>~1 -- src/main.cpp` (reverts to `O5`) and reflash (USB COM16 or OTA at 192.168.1.202).
+
+---
+
+## 2026-06-15 — Face-detect threshold bug fix + OGLE_DEBUG diagnostic layer (fw `O7`)
+
+**Status:** BUILT, REPO-ONLY (Flash 48.3%, RAM 20.5%). Board on SuperMaster USB runs O5; all-zeros symptom under investigation.
+
+### Root cause analysis
+
+In `accurate()` (two-stage) mode the detection pipeline is:
+```
+frame → MSR01 (score_thresh=0.1) → candidates → MNP01 (score_thresh=0.5) → results
+                                                     ↑
+                                      this threshold was never wired to the API
+```
+`detection.confidence(g_conf)` sets `_confidence` — a **post-filter** that runs after MNP01. `MNPConfig` default is `score_thresh=0.5`, and that value is never updated when the operator calls `POST /config?conf=0.25`. Any face whose MNP01 score is below 0.5 is dropped before our code sees it; `detection.results` is empty; `detection.count()` returns 0; output is always `OGLE,0,0,0,0,0,0,0`. Setting conf=0.25 via the API had **zero effect** on the actual detection gate.
+
+The same gap exists in `fast()` (single-stage) mode: `fast()` sets `msr.score_thresh=0.3`, but `_confidence` can't go below that — the API accepts 0.1 but MSR01's own threshold is the real floor.
+
+### Fix
+
+`applyConfig()` now propagates `g_conf` to both model stage thresholds:
+- **Accurate mode**: `detection.mnp.config.score_thresh = clamp(g_conf, 0.05, 0.5)` (stage-2 gate)
+- **Fast mode**: `detection.msr.config.score_thresh = clamp(g_conf, 0.05, 0.5)` (single-stage gate)
+
+The `_confidence` post-filter call (`detection.confidence(g_conf)`) is kept for consistency. Clamp floor 0.05 passes nearly everything; 0.5 is the original MNP default so the fix is backward-compatible at the default conf=0.5.
+
+### Debug layer
+
+New `OGLE_DEBUG` flag (enable with `-DOGLE_DEBUG=1`, env `firebeetle2_esp32s3_debug`). Every `OGLE_DEBUG_EVERY=30` frames (~3 s at 10 fps) emits `#`-prefixed lines (daemon-safe) showing:
+- `# DBG results=N count=M conf_thr=X mnp_thr=Y heap=Z` — raw model output count vs. post-filter count; effective thresholds
+- `# DBG face[i] score=X.XXX box=...` — raw MNP01 score for each result (up to 5)
+- `# DBG pixsum16=N framelen=... w=... h=... fmt=...` — pixel health check (sum 0 = black frame)
+
+Pixel health check samples 16 evenly-spaced bytes from the raw JPEG buffer. Boot line now prints `# OGLE boot fw=O7 psram=1 psramSz=N heap=N`.
+
+### Build artifacts
+
+- `pio run -e firebeetle2_esp32s3` → clean O7 (threshold fix only, no debug spam)
+- `pio run -e firebeetle2_esp32s3_debug` → debug O7 (threshold fix + OGLE_DEBUG=1)
+
+**Rollback:** `git checkout <commit>~1 -- src/main.cpp platformio.ini` and reflash (USB or OTA).

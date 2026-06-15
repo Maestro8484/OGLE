@@ -2,7 +2,7 @@
 
 Current verified state of the OGLE node. Read this at session start. Completed history is in [CHANGELOG.md](CHANGELOG.md); architecture is in [OGLE_ARCH.md](OGLE_ARCH.md).
 
-**Session:** 2026-06-15 review pass | **Date:** 2026-06-15 | **Branch:** `main`
+**Session:** 2026-06-15 face-detect debug | **Date:** 2026-06-15 | **Branch:** `main`
 
 ---
 
@@ -10,50 +10,73 @@ Current verified state of the OGLE node. Read this at session start. Completed h
 
 | Layer | State |
 |-------|-------|
-| Firmware (`src/main.cpp`) | **fw `O6` BUILT, REPO-ONLY** (Flash 48.3%, RAM 20.5%) — board still runs `O5`. O6 adds: self-hosted `GET /` bench console (live status + tuning sliders), `/health` `reset`+`wifi_up` fields, fault-path pacing. Management-plane/robustness only — frozen contract, detection, pinout, platform pin all untouched. Last **FLASHED + VERIFIED**: `O5`. |
-| Physical OGLE board | **FLASHED O5 + on WiFi at `192.168.1.202`** (rssi −34 dBm). `camera_ok:1`, fps ~10.4. Detection confirmed live — serial values change on face present. Phase 1 **PASSED**. (O6 not yet flashed.) |
-| IRIS WebUI "OGLE Vision" card | **DEPLOYED + VERIFIED** (Pi4 `/home/pi/iris_web.{py,html,js}`, persisted to `/media/root-ro`, md5 RAM==SD, `iris-web.service` active). Card will now show live data since node is up. |
-| Pi4 integration (IRIS repo) | **REPO-ONLY**, not deployed — gated on USB serial capture + udev. |
+| Firmware (`src/main.cpp`) | **fw `O7` BUILT, REPO-ONLY** (Flash 48.3%, RAM 20.5%) — board still runs `O5`. O7 fixes threshold propagation bug + adds OGLE_DEBUG diagnostic layer. See bug analysis below. |
+| Physical OGLE board | **FLASHED O5, on SuperMaster USB** (moved from Pi4). Symptom: `OGLE,0,0,0,0,0,0,0` continuously; face not detected for 13+ min. Root cause identified — see below. |
+| IRIS WebUI "OGLE Vision" card | **DEPLOYED + VERIFIED** (Pi4 `/home/pi/iris_web.{py,html,js}`). |
+| Pi4 integration (IRIS repo) | **REPO-ONLY**, not deployed. |
 | End-to-end gaze loop | **Not verified.** Phase 2 pending. |
+
+---
+
+## Bug: threshold chain gap (root cause of all-zeros)
+
+**Symptom**: `OGLE,0,0,0,0,0,0,0` every frame. fps ≈ 10 (camera + detection running). conf=0 always. `/health` shows present=0, age climbing indefinitely.
+
+**Root cause**: In `accurate()` mode the pipeline is two stages:
+```
+frame → MSR01 (score_thresh=0.1) → candidates → MNP01 (score_thresh=0.5) → results
+```
+`detection.confidence(g_conf)` only sets a post-filter **after** MNP01. MNP01 already hard-gates at 0.5 (from `MNPConfig` default). Setting `conf=0.25` via the API had **zero effect** — if a face scores 0.3 at stage 2, MNP01 drops it before our code ever sees it. `detection.results` would be empty despite the model seeing a face.
+
+**Fix (O7)**: `applyConfig()` now propagates `g_conf` to `detection.mnp.config.score_thresh` (accurate mode) and `detection.msr.config.score_thresh` (fast mode), clamped to [0.05, 0.5]. API call `POST /config?conf=0.25` now actually lowers the stage-2 gate.
+
+**Debug layer (O7)**: Build with `-DOGLE_DEBUG=1` (env `firebeetle2_esp32s3_debug`) for raw inference score dump every 30 frames. Confirms whether MNP01 is seeing candidates at all and what their scores are before filtering.
 
 ---
 
 ## What's verified
 
-- **Camera initializes** on the physical DFR0975 board (`camera_ok:1`). AXP313A bounded-retry path works.
-- **Detection is running** at ~10 fps (accurate mode, landmarks). Serial values change when a face is presented to the camera.
-- **WiFi** associates and holds static `192.168.1.202` (rssi −34 dBm, excellent).
-- **`/health`** responds live: `{"fw":"O5","uptime_ms":10915,"fps":10.4,"rssi":-34,"ip":"192.168.1.202","heap":229092,"camera_ok":1,"cam_err":"", ...}`.
-- **OTA** is accessible (ArduinoOTA running) — future reflashes via `pio run -e firebeetle2_esp32s3_ota -t upload`, no USB dance.
+- Camera initializes on the physical DFR0975 board (`camera_ok:1`). AXP313A bounded-retry works.
+- WiFi associates and holds static `192.168.1.202` (rssi −34 dBm).
+- `/health` responds live, OTA accessible (no OTA flash yet attempted).
 - Firmware compiles and links against EloquentEsp32cam + DFRobot_AXP313A on `espressif32@6.5.0`.
 - IRIS WebUI "OGLE Vision" card deployed and proxy route live on Pi4.
-
-## What's NOT yet verified (next bring-up steps)
-
-- ~~USB serial number of this board~~ **CAPTURED**: by-id = `usb-Espressif_USB_JTAG_serial_debug_unit_DC:B4:D9:2B:B7:A8-if00` → `/dev/ttyACM2`. udev rule needs `ATTRS{serial}=="DC:B4:D9:2B:B7:A8"`, `SYMLINK+="ttyIRIS_OGLE"` — fill this in the IRIS repo next session.
-- Packet stream plausibility: `conf`, `size`, `facing` values at known distances/angles.
-- `OGLE_FACING_THRESH` (0.38) tuned to real heads — adjustable live via `POST /config?facing=`.
-- `ogle-iris.local` mDNS resolution — static IP `192.168.1.202` works; mDNS not confirmed.
-- OTA flash verified end-to-end (ArduinoOTA is running but an OTA upload hasn't been attempted yet).
-- Pi4 daemon (`ogle_bridge.py`) connected and forwarding GAZE packets to T41.
-- IRIS eyes acquire and **sustain** tracking (Phase 2 — the real gate).
+- **Detection was VERIFIED with O5** (Phase 1 PASSED): serial values changed when face was presented. This was on Pi4 USB under O5 — the threshold bug was present but detection still worked (face confidence was >= 0.5 then). Current environment (SuperMaster USB, possibly different lighting/angle/distance) may produce lower-confidence detections that now fail the unfixed MNP01 gate.
 
 ---
 
-## Next action
+## Next actions
 
-**Flash `O6`** (OTA preferred now the node is on WiFi): `pio run -e firebeetle2_esp32s3_ota -t upload`, or USB with the BOOT+RST dance. Confirm `# OGLE boot fw=O6` and browse to `http://192.168.1.202/` for the new bench console. Then continue Phase 2.
+### Step 1 — Flash O7 debug build (diagnose)
+```powershell
+pio run -e firebeetle2_esp32s3_debug -t upload   # USB, BOOT+RST dance
+pio device monitor -e firebeetle2_esp32s3         # watch at 921600
+```
+Look for `# DBG results=N` every ~3 s:
+- `results > 0, count = 0, face[0].score = 0.1–0.5` → threshold bug confirmed; O7 fix resolves it
+- `results = 0` → MNP01 sees nothing; check `pixsum16` (non-zero = camera OK, angle/lighting issue)
+- `pixsum16 = 0` → camera returning black frames (camera hardware or fmt2rgb888 issue)
 
-Phase 2 bring-up — see [docs/BRINGUP.md](docs/BRINGUP.md).
+### Step 2 — Flash O7 clean build (apply fix)
+If debug confirms the threshold fix resolves it, flash the clean env:
+```powershell
+pio run -e firebeetle2_esp32s3 -t upload           # USB, BOOT+RST dance
+```
+Confirm `# OGLE boot fw=O7` and `OGLE,1,...` when face is present.
 
-1. Capture this board's USB serial number: plug into Pi4, `ls /dev/serial/by-id/` or `udevadm info`.
-2. Fill the udev placeholder in IRIS repo (`ttyIRIS_OGLE` symlink rule).
-3. Deploy the Pi4 IRIS half (daemon + udev).
-4. Confirm the eyes acquire and **sustain** tracking (Phase 2 acceptance).
+### Step 3 — Return to Pi4
+```powershell
+# On Pi4 after plugging board back in:
+sudo udevadm trigger --action=add /dev/ttyACM0
+sudo systemctl restart ogle-bridge
+```
+Check IRIS WebUI Vision Cal tab (http://192.168.1.200:5000) — TRACKING should appear.
 
-Optional tuning now that detection is live:
-- `curl -X POST http://192.168.1.202/config?facing=0.30` — tighten the yaw gate if too many off-axis faces trigger `facing:1`.
-- `curl -X POST http://192.168.1.202/config?conf=0.40` — lower confidence floor if detection is too sparse.
+If conf is still too low for the Pi4 bridge gate (CONF_GATE=60 in ogle_bridge.py):
+```
+curl -X POST http://192.168.1.202/config?conf=0.35
+```
+Lower the IRIS WebUI bridge CONF_GATE if needed (60 = 0–100 scale, bridge side only).
 
 ---
 

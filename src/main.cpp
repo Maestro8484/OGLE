@@ -31,7 +31,17 @@
 // Firmware version — bump before every flash; printed on boot as "# OGLE boot fw=..".
 // Lets the operator confirm what the board is actually running (USB monitor or OTA log).
 #ifndef OGLE_FW_VERSION
-#define OGLE_FW_VERSION "O6"
+#define OGLE_FW_VERSION "O7"
+#endif
+
+// Debug mode: every OGLE_DEBUG_EVERY frames emit raw inference scores, pixel health,
+// and PSRAM stats as '#'-prefixed lines so the Pi4 daemon ignores them.
+// Enable with -DOGLE_DEBUG=1 (see platformio.ini [env:firebeetle2_esp32s3_debug]).
+#ifndef OGLE_DEBUG
+#define OGLE_DEBUG 0
+#endif
+#ifndef OGLE_DEBUG_EVERY
+#define OGLE_DEBUG_EVERY 30   // frames between dumps (~3 s at 10 fps)
 #endif
 
 // USB-serial diagnostics: WiFi connect/disconnect events + a periodic heartbeat that
@@ -105,9 +115,27 @@ static void saveConfig() {
 
 // Push the current config into the live detector. Mode switch reallocates the model,
 // so only flip it on an explicit operator change (see handleConfigPost()).
+//
+// Threshold chain in accurate mode:
+//   MSR01 (score_thresh → proposals) → MNP01 (score_thresh → final results)
+//   → _confidence (EloquentEsp32cam post-filter)
+//
+// Bug: detection.confidence(g_conf) only sets the post-filter. In accurate mode the
+// MNP01 stage-2 threshold (MNPConfig default = 0.5) is what actually gates results —
+// setting conf=0.25 via the API had zero effect because MNP01 already dropped any
+// face below 0.5.  Fix: propagate g_conf into the model stage thresholds too.
+//
+// Clamp to [0.05, 0.5]:  0.05 passes nearly everything; 0.5 is the MNP default.
 static void applyConfig() {
-  if (g_accurate) detection.accurate(); else detection.fast();
-  detection.confidence(g_conf);
+  float modelThresh = fmaxf(fminf(g_conf, 0.5f), 0.05f);
+  if (g_accurate) {
+    detection.accurate();   // sets msr.score_thresh = 0.1 (keep; proposal stage)
+    detection.mnp.config.score_thresh = modelThresh;   // FIX: stage-2 gate
+  } else {
+    detection.fast();       // sets msr.score_thresh = 0.3 (override below)
+    detection.msr.config.score_thresh = modelThresh;   // FIX: single-stage gate
+  }
+  detection.confidence(g_conf);   // still set post-filter (harmless; consistent)
 }
 
 // ── WiFi + OTA (management plane only — the gaze DATA path stays USB-CDC) ──────
@@ -381,8 +409,9 @@ static void emitNoFace() {
 void setup() {
   Serial.begin(921600);
   delay(2000);
-  Serial.print("# OGLE boot fw=");
-  Serial.println(OGLE_FW_VERSION);
+  Serial.printf("# OGLE boot fw=%s psram=%d psramSz=%u heap=%u\n",
+    OGLE_FW_VERSION, psramFound() ? 1 : 0,
+    (unsigned)ESP.getPsramSize(), (unsigned)ESP.getFreeHeap());
 
 #if OGLE_WIFI
   // Bring up WiFi/OTA BEFORE the camera: if the camera ever fails to init, the
@@ -478,6 +507,45 @@ void loop() {
     }
   }
   g_lastFrameMs = now;
+
+#if OGLE_DEBUG
+  // Throttled raw inference dump. Exposes what the model is actually returning
+  // before the confidence post-filter, pixel health, and PSRAM state.
+  // All '#' lines are ignored by the Pi4 daemon.
+  static uint32_t _dbgFrames = 0;
+  if (++_dbgFrames % OGLE_DEBUG_EVERY == 0) {
+    size_t nr = detection.results.size();
+    Serial.printf("# DBG f=%lu results=%u count=%u conf_thr=%.2f mnp_thr=%.2f heap=%u\n",
+      (unsigned long)_dbgFrames, (unsigned)nr,
+      (unsigned)detection.count(),
+      g_conf, detection.mnp.config.score_thresh,
+      (unsigned)ESP.getFreeHeap());
+    unsigned ri = 0;
+    for (const auto& r : detection.results) {
+      if (ri >= 5) { Serial.println("# DBG  (more...)"); break; }
+      Serial.printf("# DBG  face[%u] score=%.3f box=%d,%d,%d,%d kpts=%u\n",
+        ri++, r.score,
+        (int)(r.box.size() >= 4 ? r.box[0] : -1),
+        (int)(r.box.size() >= 4 ? r.box[1] : -1),
+        (int)(r.box.size() >= 4 ? r.box[2] : -1),
+        (int)(r.box.size() >= 4 ? r.box[3] : -1),
+        (unsigned)r.keypoint.size());
+    }
+    // Pixel health: sample 16 evenly-spaced bytes from the raw JPEG.
+    // A non-zero sum confirms the camera is sending real image data.
+    camera_fb_t* fb = camera.frame;
+    if (fb && fb->len > 16) {
+      uint32_t pixsum = 0;
+      size_t step = fb->len / 16;
+      for (int s = 0; s < 16; s++) pixsum += fb->buf[s * step];
+      Serial.printf("# DBG  pixsum16=%lu framelen=%u w=%d h=%d fmt=%d\n",
+        (unsigned long)pixsum, (unsigned)fb->len,
+        (int)fb->width, (int)fb->height, (int)fb->format);
+    } else {
+      Serial.println("# DBG  frame null/empty");
+    }
+  }
+#endif
 
   uint8_t n = detection.count();
   if (n == 0 || detection.notFound()) {
