@@ -31,7 +31,7 @@
 // Firmware version — bump before every flash; printed on boot as "# OGLE boot fw=..".
 // Lets the operator confirm what the board is actually running (USB monitor or OTA log).
 #ifndef OGLE_FW_VERSION
-#define OGLE_FW_VERSION "O7"
+#define OGLE_FW_VERSION "O8"
 #endif
 
 // Debug mode: every OGLE_DEBUG_EVERY frames emit raw inference scores, pixel health,
@@ -72,6 +72,18 @@ using eloq::face::detection;
 #define OGLE_FACING_THRESH 0.38f
 #endif
 
+// MSR01 image pyramid scale — controls what face sizes the first detection stage
+// searches for. 0.2 is the Espressif canonical default (all official examples).
+// Lower values → smaller minimum detectable face → longer detection range, but
+// more pyramid levels = slower inference and more false positives.
+// Tune live via POST /config?resize=0.xx. Override compile-time with this flag.
+// NOTE: capture resolution is locked to 240x240 by EloquentEsp32cam's detection
+// pipeline (hard check + fixed 240*240*3 RGB buffer). SVGA capture for detection
+// is not feasible without library modification — see Handoff-1 research notes.
+#ifndef OGLE_RESIZE_SCALE
+#define OGLE_RESIZE_SCALE 0.2f
+#endif
+
 // ── Runtime-tunable detection config (live, no reflash; persisted in NVS) ─────────
 // Defaults come from the compile-time knobs; the WebUI POST /config endpoint
 // overrides them at runtime and Preferences (NVS) persists across reboots. This
@@ -83,6 +95,7 @@ static Preferences prefs;
 static float g_conf         = 0.5f;                 // detection confidence 0..1
 static float g_facingThresh = OGLE_FACING_THRESH;   // yaw gate for is_facing
 static bool  g_accurate     = true;                 // true=accurate(landmarks), false=fast
+static float g_resizeScale  = OGLE_RESIZE_SCALE;    // MSR01 pyramid scale (0.05–0.5)
 
 // ── Live telemetry — snapshot of the most recent frame, read by GET /health ───────
 // Written only in loop(); read by the HTTP handler in the SAME task (handleClient is
@@ -99,17 +112,19 @@ static String   g_camErr      = "";     // last camera.begin() exception string 
 
 static void loadConfig() {
   prefs.begin("ogle", true);   // read-only
-  g_conf         = prefs.getFloat("conf",   g_conf);
-  g_facingThresh = prefs.getFloat("facing", g_facingThresh);
+  g_conf         = prefs.getFloat("conf",    g_conf);
+  g_facingThresh = prefs.getFloat("facing",  g_facingThresh);
   g_accurate     = prefs.getBool ("accurate", g_accurate);
+  g_resizeScale  = prefs.getFloat("resize",  g_resizeScale);
   prefs.end();
 }
 
 static void saveConfig() {
   prefs.begin("ogle", false);  // read-write
-  prefs.putFloat("conf",   g_conf);
-  prefs.putFloat("facing", g_facingThresh);
+  prefs.putFloat("conf",    g_conf);
+  prefs.putFloat("facing",  g_facingThresh);
   prefs.putBool ("accurate", g_accurate);
+  prefs.putFloat("resize",  g_resizeScale);
   prefs.end();
 }
 
@@ -136,6 +151,7 @@ static void applyConfig() {
     detection.msr.config.score_thresh = modelThresh;   // FIX: single-stage gate
   }
   detection.confidence(g_conf);   // still set post-filter (harmless; consistent)
+  detection.msr.config.resize_scale = fmaxf(fminf(g_resizeScale, 0.5f), 0.05f);
 }
 
 // ── WiFi + OTA (management plane only — the gaze DATA path stays USB-CDC) ──────
@@ -190,14 +206,14 @@ static void handleHealth() {
   snprintf(buf, sizeof(buf),
     "{\"fw\":\"%s\",\"uptime_ms\":%lu,\"fps\":%.1f,\"rssi\":%d,\"ip\":\"%s\","
     "\"heap\":%u,\"wifi_up\":%d,\"reset\":\"%s\",\"camera_ok\":%d,\"cam_err\":\"%s\","
-    "\"cfg\":{\"conf\":%.2f,\"facing_thresh\":%.2f,\"mode\":\"%s\"},"
+    "\"cfg\":{\"conf\":%.2f,\"facing_thresh\":%.2f,\"mode\":\"%s\",\"resize_scale\":%.3f},"
     "\"face\":{\"present\":%d,\"x\":%d,\"y\":%d,\"size\":%ld,\"conf\":%d,"
     "\"facing\":%d,\"count\":%d,\"age_ms\":%lu}}",
     OGLE_FW_VERSION, (unsigned long)now, g_fps, (int)WiFi.RSSI(),
     WiFi.localIP().toString().c_str(), (unsigned)ESP.getFreeHeap(),
     (WiFi.status() == WL_CONNECTED) ? 1 : 0, resetReasonStr(),
     g_cameraOk ? 1 : 0, g_camErr.c_str(),
-    g_conf, g_facingThresh, g_accurate ? "accurate" : "fast",
+    g_conf, g_facingThresh, g_accurate ? "accurate" : "fast", g_resizeScale,
     g_present ? 1 : 0, g_fx, g_fy, g_fsize, g_fconf, g_ffacing, g_fcount,
     (unsigned long)(now - g_lastFaceMs));
   httpJson(200, buf);
@@ -207,8 +223,8 @@ static void handleHealth() {
 static void handleConfigGet() {
   char buf[160];
   snprintf(buf, sizeof(buf),
-    "{\"conf\":%.2f,\"facing_thresh\":%.2f,\"mode\":\"%s\"}",
-    g_conf, g_facingThresh, g_accurate ? "accurate" : "fast");
+    "{\"conf\":%.2f,\"facing_thresh\":%.2f,\"mode\":\"%s\",\"resize_scale\":%.3f}",
+    g_conf, g_facingThresh, g_accurate ? "accurate" : "fast", g_resizeScale);
   httpJson(200, buf);
 }
 
@@ -226,6 +242,10 @@ static void handleConfigPost() {
   if (server.hasArg("mode")) {
     bool acc = (server.arg("mode") == "accurate");
     if (acc != g_accurate) { g_accurate = acc; changed = true; }
+  }
+  if (server.hasArg("resize")) {
+    float v = server.arg("resize").toFloat();
+    if (v >= 0.05f && v <= 0.5f) { g_resizeScale = v; changed = true; }
   }
   if (changed) { applyConfig(); saveConfig(); Serial.println("# config updated via HTTP"); }
   handleConfigGet();
@@ -262,6 +282,7 @@ button{background:#244;color:#dff;border:1px solid #366;border-radius:5px;paddin
 <fieldset><legend>tuning (live, saved to NVS)</legend>
 <label>confidence <span id=cv class=num></span><input id=conf type=range min=0.1 max=1 step=0.05></label>
 <label>facing thresh <span id=ftv class=num></span><input id=facing type=range min=0 max=2 step=0.02></label>
+<label>resize scale <span id=rsv class=num></span><input id=resize type=range min=0.05 max=0.5 step=0.05><br><small style="color:#666">MSR01 pyramid scale — lower=detect smaller/farther faces (default 0.2)</small></label>
 <label>mode <select id=mode><option>accurate</option><option>fast</option></select></label>
 </fieldset>
 <button onclick=reboot()>reboot node</button>
@@ -275,13 +296,17 @@ async function poll(){try{const h=await(await fetch('/health')).json(),f=h.face
   +row('age',f.age_ms+' ms')+row('fps',h.fps)+row('rssi',h.rssi+' dBm')+row('heap',h.heap)
   +row('ip',h.ip)+row('wifi',h.wifi_up?'up':'down')+row('reset',h.reset)+row('cam_err',h.cam_err||'-')
  if(!lock){$('#conf').value=h.cfg.conf;$('#cv').textContent=h.cfg.conf
-  $('#facing').value=h.cfg.facing_thresh;$('#ftv').textContent=h.cfg.facing_thresh;$('#mode').value=h.cfg.mode}
+  $('#facing').value=h.cfg.facing_thresh;$('#ftv').textContent=h.cfg.facing_thresh
+  $('#resize').value=h.cfg.resize_scale;$('#rsv').textContent=h.cfg.resize_scale
+  $('#mode').value=h.cfg.mode}
  }catch(e){$('#cam').className='dot off'}}
 async function send(q){lock=1;await fetch('/config?'+q,{method:'POST'});setTimeout(()=>lock=0,900)}
 $('#conf').oninput=e=>$('#cv').textContent=e.target.value
 $('#conf').onchange=e=>send('conf='+e.target.value)
 $('#facing').oninput=e=>$('#ftv').textContent=e.target.value
 $('#facing').onchange=e=>send('facing='+e.target.value)
+$('#resize').oninput=e=>$('#rsv').textContent=e.target.value
+$('#resize').onchange=e=>send('resize='+e.target.value)
 $('#mode').onchange=e=>send('mode='+e.target.value)
 function reboot(){if(confirm('Reboot OGLE?'))fetch('/reboot',{method:'POST'})}
 poll();setInterval(poll,750)
@@ -456,6 +481,25 @@ void setup() {
   }
   g_cameraOk = true;
   Serial.println("# OGLE camera OK");
+
+  // OV2640 AEC (auto-exposure) stabilisation.
+  // Without this, AEC oscillates after boot: the image briefly hits a good exposure
+  // (model detects at conf=98), then AEC over-corrects and detection drops to zero.
+  // Fix: cap analog gain ceiling to prevent wild swings, disable the secondary DSP-AEC
+  // pass (aec2) that causes the overcorrection, then let AEC settle for 1.5 s before
+  // the first inference so it has converged before detection starts.
+  {
+    sensor_t* s = esp_camera_sensor_get();
+    if (s) {
+      s->set_aec2(s, 0);                      // disable DSP/DCW AEC2 — main oscillation source
+      s->set_gainceiling(s, GAINCEILING_4X);  // cap max analog gain (default can go much higher)
+      s->set_ae_level(s, 0);                  // neutral brightness target
+      s->set_sharpness(s, 2);                 // max OV2640 sharpness — improves face feature clarity at range
+      Serial.println("# camera AEC stabilised (aec2=off gainceiling=4x sharpness=2)");
+    }
+    delay(1500);   // let AEC converge before first inference
+    Serial.println("# AEC settle done");
+  }
 }
 
 void loop() {
@@ -515,10 +559,10 @@ void loop() {
   static uint32_t _dbgFrames = 0;
   if (++_dbgFrames % OGLE_DEBUG_EVERY == 0) {
     size_t nr = detection.results.size();
-    Serial.printf("# DBG f=%lu results=%u count=%u conf_thr=%.2f mnp_thr=%.2f heap=%u\n",
+    Serial.printf("# DBG f=%lu results=%u count=%u conf_thr=%.2f mnp_thr=%.2f resize=%.3f heap=%u\n",
       (unsigned long)_dbgFrames, (unsigned)nr,
       (unsigned)detection.count(),
-      g_conf, detection.mnp.config.score_thresh,
+      g_conf, detection.mnp.config.score_thresh, detection.msr.config.resize_scale,
       (unsigned)ESP.getFreeHeap());
     unsigned ri = 0;
     for (const auto& r : detection.results) {

@@ -2,7 +2,7 @@
 
 Current verified state of the OGLE node. Read this at session start. Completed history is in [CHANGELOG.md](CHANGELOG.md); architecture is in [OGLE_ARCH.md](OGLE_ARCH.md).
 
-**Session:** 2026-06-15 face-detect debug | **Date:** 2026-06-15 | **Branch:** `main`
+**Session:** 2026-06-15 FOV/range investigation | **Date:** 2026-06-15 | **Branch:** `main`
 
 ---
 
@@ -10,11 +10,20 @@ Current verified state of the OGLE node. Read this at session start. Completed h
 
 | Layer | State |
 |-------|-------|
-| Firmware (`src/main.cpp`) | **fw `O7` BUILT, REPO-ONLY** (Flash 48.3%, RAM 20.5%) — board still runs `O5`. O7 fixes threshold propagation bug + adds OGLE_DEBUG diagnostic layer. See bug analysis below. |
+| Firmware (`src/main.cpp`) | **fw `O8` BUILT, REPO-ONLY** (Flash 48.4%, RAM 20.5%) — board still runs `O5`. O8 adds OV2640 sharpness=2 + live resize_scale tuning. O7 (threshold fix + OGLE_DEBUG) is subsumed. See notes below. |
 | Physical OGLE board | **FLASHED O5, on SuperMaster USB** (moved from Pi4). Symptom: `OGLE,0,0,0,0,0,0,0` continuously; face not detected for 13+ min. Root cause identified — see below. |
 | IRIS WebUI "OGLE Vision" card | **DEPLOYED + VERIFIED** (Pi4 `/home/pi/iris_web.{py,html,js}`). |
 | Pi4 integration (IRIS repo) | **REPO-ONLY**, not deployed. |
 | End-to-end gaze loop | **Not verified.** Phase 2 pending. |
+
+---
+
+## O8 changes summary
+
+- **OV2640 sharpness=2** (`set_sharpness(s, 2)` in AEC block) — improves face feature clarity at range; first time this register is explicitly set.
+- **Live resize_scale tuning** — `g_resizeScale` (default 0.2) NVS-backed, exposed via `POST /config?resize=`, WebUI slider, `GET /config`, `GET /health cfg.resize_scale`. Controls MSR01 pyramid scale.
+- **SVGA capture NOT feasible** — `detection.h` hardcodes 240×240 check + 172 KB RGB buffer. Documented in CHANGELOG and code comments.
+- Subsumed from O7: MNP01 threshold fix + OGLE_DEBUG layer.
 
 ---
 
@@ -47,22 +56,24 @@ frame → MSR01 (score_thresh=0.1) → candidates → MNP01 (score_thresh=0.5) �
 
 ## Next actions
 
-### Step 1 — Flash O7 debug build (diagnose)
-```powershell
-pio run -e firebeetle2_esp32s3_debug -t upload   # USB, BOOT+RST dance
-pio device monitor -e firebeetle2_esp32s3         # watch at 921600
-```
-Look for `# DBG results=N` every ~3 s:
-- `results > 0, count = 0, face[0].score = 0.1–0.5` → threshold bug confirmed; O7 fix resolves it
-- `results = 0` → MNP01 sees nothing; check `pixsum16` (non-zero = camera OK, angle/lighting issue)
-- `pixsum16 = 0` → camera returning black frames (camera hardware or fmt2rgb888 issue)
-
-### Step 2 — Flash O7 clean build (apply fix)
-If debug confirms the threshold fix resolves it, flash the clean env:
+### Step 1 — Flash O8 (clean build, subsumes O7)
+O8 contains the O7 threshold fix, the debug layer, AND the new sharpness + resize_scale tuning.
 ```powershell
 pio run -e firebeetle2_esp32s3 -t upload           # USB, BOOT+RST dance
+pio device monitor -e firebeetle2_esp32s3          # watch at 921600
 ```
-Confirm `# OGLE boot fw=O7` and `OGLE,1,...` when face is present.
+Confirm:
+- `# OGLE boot fw=O8`
+- `# camera AEC stabilised (aec2=off gainceiling=4x sharpness=2)`
+- `OGLE,1,...` when face is present
+
+### Step 2 — Tune detection range (optional, at bench)
+Browse to `http://192.168.1.202` (self-hosted bench console). New **resize scale** slider controls MSR01 pyramid scale:
+- Default: 0.20 (Espressif canonical)
+- Lower (e.g. 0.15, 0.10) → smaller minimum detectable face → longer range; slightly slower + more false positives
+- Persisted to NVS across reboots
+
+Alternatively via curl: `curl -X POST "http://192.168.1.202/config?resize=0.15"`
 
 ### Step 3 — Return to Pi4
 ```powershell
@@ -77,6 +88,16 @@ If conf is still too low for the Pi4 bridge gate (CONF_GATE=60 in ogle_bridge.py
 curl -X POST http://192.168.1.202/config?conf=0.35
 ```
 Lower the IRIS WebUI bridge CONF_GATE if needed (60 = 0–100 scale, bridge side only).
+
+### Debug build (O8 + raw inference dump)
+```powershell
+pio run -e firebeetle2_esp32s3_debug -t upload   # USB, BOOT+RST dance
+pio device monitor -e firebeetle2_esp32s3         # watch at 921600
+```
+Look for `# DBG results=N` every ~3 s:
+- `results > 0, count = 0` → threshold bug still present (should be fixed in O8)
+- `results = 0` → MNP01 sees nothing; check `pixsum16` (non-zero = camera OK, angle/lighting issue)
+- `pixsum16 = 0` → camera returning black frames
 
 ---
 

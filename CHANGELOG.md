@@ -152,3 +152,41 @@ Pixel health check samples 16 evenly-spaced bytes from the raw JPEG buffer. Boot
 - `pio run -e firebeetle2_esp32s3_debug` → debug O7 (threshold fix + OGLE_DEBUG=1)
 
 **Rollback:** `git checkout <commit>~1 -- src/main.cpp platformio.ini` and reflash (USB or OTA).
+
+---
+
+## 2026-06-15 — FOV/range investigation + sharpness tuning + resize_scale live control (fw `O8`)
+
+**Status:** BUILT, REPO-ONLY (Flash 48.4%, RAM 20.5%). Board on SuperMaster USB still runs O5.
+
+### Research findings (Handoff-1)
+
+Full investigation of whether higher capture resolution can extend detection range:
+
+- **SVGA/higher capture for detection is NOT feasible without library modification.** `detection.h:104` hard-checks `camera.resolution == 240×240` and rejects any other size. The internal RGB888 buffer is hardcoded to `240*240*3 = 172 KB`; decoding SVGA (800×600) into it would overflow and crash. Bypassing requires either patching EloquentEsp32cam or replacing the detection pipeline entirely — both violate the "no hand-rolled ESP-WHO" hard rule.
+- **`resize_scale = 0.2`** is the Espressif canonical default used in every official example (`CameraWebServer`, ESP-WHO). It controls the MSR01 image pyramid scale. The field is publicly accessible as `detection.msr.config.resize_scale`. Safe range for live tuning: `[0.05, 0.5]`.
+- **OV2640 sharpness** (`set_sharpness`) defaults to 0 (off); max is 2. Setting it to max improves edge definition, directly helping the neural net resolve facial features at longer distance.
+
+### Changes
+
+- **OV2640 `set_sharpness(s, 2)`** added to the AEC stabilization block in `setup()`. Zero risk to contract; helps detect distant faces by producing sharper JPEG images for the `fmt2rgb888` conversion.
+- **`g_resizeScale`** (`OGLE_RESIZE_SCALE` compile-time default, 0.2) added as an NVS-backed live-tunable. Propagated in `applyConfig()` → `detection.msr.config.resize_scale`. Exposed via:
+  - `GET /config` → new `"resize_scale"` field
+  - `POST /config?resize=0.xx` → clamps to `[0.05, 0.5]`, applies immediately + saves to NVS
+  - `GET /health` → `cfg.resize_scale`
+  - WebUI bench console: new **resize scale** slider (range 0.05–0.5, step 0.05) with inline label noting this is the detection range knob
+- **Debug dump** gains `resize=X.XXX` in the `# DBG` line.
+- `platformio.ini` gains commented-out `-DOGLE_RESIZE_SCALE=0.2` doc entry.
+- `OGLE_FW_VERSION` bumped **`O7` → `O8`**.
+
+### Tuning guidance
+
+At the bench (browse `192.168.1.202`):
+1. Flash O8, confirm `# OGLE boot fw=O8` and `# camera AEC stabilised (aec2=off gainceiling=4x sharpness=2)`.
+2. Check baseline detection distance with O8 defaults.
+3. If detection drops out at distance → try `POST /config?resize=0.15` or `0.1` (lower = smaller minimum face = longer range, but slower + more false positives).
+4. If false-positive rate increases → raise resize_scale back toward 0.2.
+
+The `resize_scale` setting persists to NVS across reboots, so tuned values survive power cycles.
+
+**Rollback:** `git checkout <commit>~1 -- src/main.cpp platformio.ini` and reflash (USB or OTA).
