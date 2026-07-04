@@ -1,5 +1,24 @@
 # OGLE
 
+> ## ⛔ ARCHIVED / TOMBSTONED (2026-07-04) — do not resurrect
+> The ESP32-S3 + OV2640 camera approach is **retired**. It failed as the Person-Sensor
+> drop-in: on-device detection was unreliable at IRIS's real bench distance/lighting
+> (persistent all-zeros / low-confidence frames — see [SNAPSHOT_LATEST.md](SNAPSHOT_LATEST.md)
+> § threshold-chain gap and [docs/RD033_person_sensor_finding.md](docs/RD033_person_sensor_finding.md)).
+>
+> **Successor:** [`CyclopsGaze`](../CyclopsGaze) — a **Teensy 4.1 + DFRobot SEN0626**
+> gaze node that emulates the Useful Sensors Person Sensor byte-for-byte and is read
+> *natively by IRIS's own T4.1* (true sensor-bus drop-in), not via a Pi4 bridge.
+> Research concluded T4.1+SEN0626 is far more reliable for face-tracking gaze than
+> ESP32+OV2640. **Decision recorded 2026-07-04 (IRIS HANDOFF C):** CyclopsGaze is the
+> durable gaze-node identity; the integration path is PS-bus replacement, **not** the
+> old OGLE USB-CDC bridge. The IRIS-side OGLE consumer code (`ogle_bridge.py`, the
+> `ogle-bridge.service`, the `ttyIRIS_OGLE` udev stanza, the `/api/ogle*` routes, the
+> T41 `GAZE` handler) was **removed from IRIS in S184**.
+>
+> Everything below is preserved **for reference only** (the DFR0975 pinout, the AXP313A
+> power-up, the EloquentEsp32cam/#9671 notes). Nothing here is a live target.
+
 Standalone ESP32-S3 face-tracking vision node. A surgery-free drop-in replacement for IRIS's dead Teensy-4.1 Person Sensor (RD-033). OGLE detects the nearest face on-device and streams a frozen ASCII packet over USB-CDC; a Pi4 daemon (`hardware/ogle_bridge.py` in the IRIS repo) turns that into eye-gaze commands.
 
 **This repo is independent of the IRIS repo.** No IRIS deploy gates, no overlayfs rules. Phase 1 here is REPO-ONLY; you flash the board over USB.

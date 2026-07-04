@@ -1,5 +1,15 @@
 # OGLE Snapshot
 
+> ## ⛔ REPO ARCHIVED 2026-07-04 — ESP32 approach retired, superseded by CyclopsGaze
+> The ESP32-S3 + OV2640 camera node is tombstoned. It never passed reliable end-to-end
+> face tracking at IRIS's real bench distance/lighting (the all-zeros / low-confidence
+> threshold-chain problem below was the last-known state and was never resolved on-board).
+> Research + the IRIS HANDOFF C decision (2026-07-04) moved the gaze node to
+> **Teensy 4.1 + DFRobot SEN0626** in the [`CyclopsGaze`](../CyclopsGaze) repo, integrated
+> as a **native Person-Sensor-bus drop-in** (not the OGLE Pi4 bridge). See
+> [CHANGELOG.md](CHANGELOG.md) final entry and CyclopsGaze `09_IRIS_INTEGRATION_PLAN.md`.
+> The state recorded below is frozen historical context — no OGLE target is live.
+
 Current verified state of the OGLE node. Read this at session start. Completed history is in [CHANGELOG.md](CHANGELOG.md); architecture is in [OGLE_ARCH.md](OGLE_ARCH.md).
 
 **Session:** 2026-06-15 FOV/range investigation | **Date:** 2026-06-15 | **Branch:** `main`

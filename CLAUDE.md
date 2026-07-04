@@ -1,5 +1,11 @@
 # OGLE — Claude Code Rules
 
+> **⛔ THIS REPO IS ARCHIVED (2026-07-04).** The ESP32-S3 + OV2640 approach is retired and
+> superseded by `../CyclopsGaze` (Teensy 4.1 + DFRobot SEN0626, native Person-Sensor-bus
+> drop-in). Do NOT resume OGLE firmware work or resurrect the `OGLE,...` bridge contract.
+> See `CHANGELOG.md` (final entry), `README.md` banner, and CyclopsGaze
+> `09_IRIS_INTEGRATION_PLAN.md`. The rules below are frozen historical context.
+
 ## Mission Context
 
 This repo holds the firmware for **OGLE**, a standalone ESP32-S3 + OV2640 camera that detects the nearest human face on-device and streams a fixed ASCII packet over USB-CDC. It exists to give the IRIS robot face-tracking back after the Teensy 4.1 Person Sensor died (IRIS issue **RD-033**), **without any wiring into the IRIS Teensy enclosure**. OGLE talks to a Pi4 daemon; the Pi4 forwards gaze to the eyes.

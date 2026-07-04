@@ -190,3 +190,38 @@ At the bench (browse `192.168.1.202`):
 The `resize_scale` setting persists to NVS across reboots, so tuned values survive power cycles.
 
 **Rollback:** `git checkout <commit>~1 -- src/main.cpp platformio.ini` and reflash (USB or OTA).
+
+---
+
+## 2026-07-04 — REPO ARCHIVED / TOMBSTONED (ESP32 approach retired)
+
+**Status:** ARCHIVED. No further OGLE development. Reference only.
+
+The ESP32-S3 (DFR0975) + OV2640 vision-node approach is retired. It never reached
+reliable end-to-end face tracking at IRIS's real bench distance/lighting — the last
+recorded on-board state was the all-zeros / low-confidence "threshold-chain gap"
+(fw O7/O8 attempted a fix but it was never bench-confirmed to track end-to-end).
+Research concluded a **Teensy 4.1 + DFRobot SEN0626** node is substantially more
+reliable for face-tracking gaze than the ESP32 camera path.
+
+**IRIS HANDOFF C decision (2026-07-04):**
+- **Successor repo:** `../CyclopsGaze` (T4.1 + SEN0626, Modbus/UART, emulates the
+  Useful Sensors Person Sensor byte-for-byte). CyclopsGaze is the durable gaze-node
+  identity going forward; OGLE is tombstoned.
+- **Integration path:** the successor feeds IRIS as a **native Person-Sensor-bus
+  drop-in** (read directly by IRIS's own T4.1), **not** via OGLE's old USB-CDC →
+  Pi4 `ogle_bridge.py` → UDP `GAZE:` bridge. The `OGLE,...` frozen contract is
+  therefore also retired.
+- **IRIS-side cleanup already done (IRIS S184, HANDOFF A):** `pi4/hardware/ogle_bridge.py`,
+  `pi4/scripts/ogle-bridge.service`, the `ttyIRIS_OGLE` udev stanza, every `/api/ogle*`
+  route, and the WebUI OGLE cards were removed from the IRIS repo. The T41 `GAZE`
+  handler was removed earlier (IRIS S140).
+
+**What is preserved here (reference only):** the DFR0975 → ESP32-S3 DVP pinout, the
+AXP313A bounded power-up, the EloquentEsp32cam / arduino-esp32 #9671 headless-RGB565
+notes, and the WiFi/OTA management-plane design. None of it is a live target.
+
+**Rollback / un-archive:** not planned. If the ESP32 path is ever revisited, remove the
+ARCHIVED banners in `README.md` and `SNAPSHOT_LATEST.md` and reconcile against whatever
+CyclopsGaze integration is live at that time — but the standing research recommendation
+is T4.1+SEN0626, not this board.
